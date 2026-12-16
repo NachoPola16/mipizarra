@@ -37,6 +37,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'mipizarra_cfg.middleware.TrustedProxyMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'mipizarra_cfg.middleware.SecurityHeadersMiddleware',
@@ -92,6 +93,7 @@ SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = os.environ.get('DJANGO_COOKIE_SECUR
 CSRF_TRUSTED_ORIGINS = os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split()
 
 STATIC_URL = '/static/'
+STATICFILES_FINDERS = ['mipizarra_cfg.staticfiles.PublicAppFiles']
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 # Estáticos con hash en el nombre (jugadas.<hash>.css): cada despliegue cambia la URL y ni el navegador ni Cloudflare
 # sirven un CSS o JS antiguo. (STATICFILES_STORAGE desapareció en Django 5.1; ahora se declara en STORAGES.)
@@ -104,6 +106,7 @@ SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_HSTS_SECONDS = 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = True
+TRUSTED_PROXIES = frozenset(os.environ.get('DJANGO_TRUSTED_PROXIES', '').split())
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 API_URL         = os.environ.get('API_URL', 'http://mipizarra-api:8090')

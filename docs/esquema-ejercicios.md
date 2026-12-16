@@ -11,7 +11,7 @@ Field names and values stay in Spanish, as does the library content.
 | `id`               | string     | Unique identifier. E.g. `"ej_001"`               |
 | `nombre`           | string     | Exercise name                                    |
 | `categoria`        | string     | See categories below                             |
-| `edades`           | string[]   | U12, U14, U16, U18, Senior                       |
+| `edades`           | string[]   | U8, U10, U12, U14, U16, U18, Senior                       |
 | `duracion_min`     | int        | Duration in minutes                              |
 | `intensidad`       | int 1-5    | Physical load (1=very low, 5=maximum)            |
 | `carga_cognitiva`  | int 1-5    | Decision-making demand                           |
@@ -47,9 +47,13 @@ cards and required for new ones (`tools/validar_candidatos.py --bilingue`).
 | `origen` | object | Provenance. `{"tipo": "original"}` for cards written and drawn from scratch; `{"tipo": "abierta", "url", "autor", "licencia", "consultado"}` for cards adapted (rewritten in our own words, diagrams redrawn) from material whose license allows it, with the attribution data. |
 
 Numbers, ages, diagrams and `variantes` are shared by both languages. `GET /ejercicios?lang=en` returns the English
-text where it exists and the Spanish text otherwise (`api/i18n_fichas.py`, `localizar`). Session generation, the RAG
-and the web UI still work in Spanish only. If the Spanish text of a card is edited from the Fichas tab, its
-`i18n.en` has to be updated by hand.
+text where it exists and the Spanish text otherwise (`api/i18n_fichas.py`, `localizar`). The web language selector uses `?lang=en` and a cookie.
+Session requests and rules retrieval still use Spanish. After editing the Spanish fields,
+review the English text in Fichas. The editor uses `i18n.en.es_hash` to flag stale translations.
+
+For a single drawing use `diagrama`. For several phases use `diagramas` exclusively.
+Check that `jugadores_minimos` covers the roles required at the same time and that the
+drawing matches the equipment list. See [ball and equipment examples](coordenadas.md#floor-equipment-and-ball-ownership).
 
 ## Categories
 

@@ -162,10 +162,10 @@ def test_comprobaciones_de_ejercicio():
 
 
 def test_comprobacion_de_quitar_defensor():
-    caso = {"comprueba": {"sin_defensores_o_nombre": "1c0"}}
+    caso = {"comprueba": {"atacantes": 1, "defensores": 0}}
     f = regresion.comprobaciones_propias
     assert f("reprompt", caso, 200, _ej(1, 0, nombre="1c0 desde el 45°"))["propias"]["ok"]
-    assert f("reprompt", caso, 200, _ej(1, 1, nombre="1c0 desde el 45°"))["propias"]["ok"]
+    assert not f("reprompt", caso, 200, _ej(1, 1, nombre="1c0 desde el 45°"))["propias"]["ok"]
     assert not f("reprompt", caso, 200, _ej(1, 1, nombre="1c1 desde el 45°"))["propias"]["ok"]
 
 

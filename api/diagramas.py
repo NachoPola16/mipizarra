@@ -355,6 +355,28 @@ def _validar_diagrama(diagrama: dict, nombre_ejercicio: str = "") -> str | None:
             )
 
     portador = (diagrama.get("balon_inicio") or {}).get("portador")
+    inicio = diagrama.get("balon_inicio") or {}
+    if "portadores" in inicio:
+        varios = inicio["portadores"]
+        if (portador or "por_jugador" in inicio or not isinstance(varios, list) or not varios
+                or not all(isinstance(j, str) and j in ids for j in varios) or len(set(varios)) != len(varios)):
+            return "Los portadores deben ser jugadores distintos del dibujo y usar un solo modo de balón"
+    if "marcas" in diagrama:
+        from diagram_renderer import COLORES_ARO, TIPOS_MARCA
+        marcas = diagrama["marcas"]
+        if not isinstance(marcas, list) or len(marcas) > 24:
+            return "Se admiten hasta 24 marcas"
+        for m in marcas:
+            if (not isinstance(m, dict) or m.get("tipo") not in TIPOS_MARCA
+                    or not all(type(m.get(k)) in (int, float) and 0 <= m[k] <= 100 for k in ("x", "y"))):
+                return "Marca de pista no válida"
+            if "color" in m and (m["tipo"] != "aro" or not isinstance(m["color"], str)
+                                 or m["color"] not in COLORES_ARO):
+                return "Color de aro de suelo no válido"
+    if "por_jugador" in inicio:
+        cantidad = inicio["por_jugador"]
+        if type(cantidad) is not int or cantidad not in (1, 2) or portador:
+            return "Elige un portador o uno o dos balones por jugador"
     if portador and portador not in ids:
         return f"balon_inicio.portador='{portador}' no es un jugador declarado"
 
@@ -379,11 +401,38 @@ _SIN_DEFENSORES = re.compile(r"\bsin\s+(?:defensor(?:es)?|defensa|oposicion|riva
 _CON_DEFENSORES = re.compile(r"\bcon\s+(?:un\s+|dos\s+)?defensor(?:es)?\b|\bdefensor(?:es)?\s+(?:activo|que\s+)|\b\dc[1-9]\b")
 
 
+_CONTEO = re.compile(r"\b([1-9])\s*c(?:ontra)?\s*([0-9])\b", re.I)
+_AUSENCIA = re.compile(r"\b(?:no hay|sin|ausencia de) (?:defensa|defensores?|defensor|oposicion)\b")
+_OPOSICION_ACTIVA = re.compile(
+    r"\b(?:defensor(?:es)?|defiend\w*|rival\w*|adversari\w*|con (?:la )?(?:defensa|oposicion)|"
+    r"defensa (?:real|activa|pasiva)|(?:introduc\w*|anad\w*|agreg\w*) (?:una )?(?:defensa|oposicion))\b"
+)
+
+
+def nombre_sin_oposicion(nombre: str, descripcion: str) -> str:
+    """Reconcile a stale score in an explicitly unopposed drill, preserving progressions."""
+    conteos = list(_CONTEO.finditer(nombre))
+    if len(conteos) != 1 or conteos[0][2] == "0":
+        return nombre
+    titulo = _sin_acentos(_CONTEO.sub("", nombre))
+    if re.search(r"\b(?:primero|luego|despues|progresion|a)\s*$", _sin_acentos(nombre[:conteos[0].start()]).strip()):
+        return nombre
+    texto = _sin_acentos(descripcion)
+    if not (_SIN_DEFENSORES.search(titulo) and _AUSENCIA.search(texto)):
+        return nombre
+    resto = _AUSENCIA.sub("", titulo + " " + texto)
+    if _OPOSICION_ACTIVA.search(resto) or _CONTEO.search(resto):
+        return nombre
+    return _CONTEO.sub(r"\g<1>c0", nombre)
+
+
 def _sin_defensores_si_no_hay(diagrama: dict, nombre: str, descripcion: str) -> dict:
     """El modelo pequeño a veces dibuja un defensor en un ejercicio que el texto declara sin oposición («sin defensor»,
     «1c0»). Si el nombre lo dice, o la descripción lo dice y no menciona defensores en ningún otro momento, se quitan
     los defensores del dibujo y los movimientos que salen de ellos o les apuntan."""
     nombre_n, desc_n = _sin_acentos(nombre), _sin_acentos(descripcion)
+    if any(m[2] != "0" for m in _CONTEO.finditer(nombre_n)):
+        return diagrama
     sin_oposicion = _SIN_DEFENSORES.search(nombre_n) or (
         _SIN_DEFENSORES.search(desc_n) and not _CON_DEFENSORES.search(f"{nombre_n} {desc_n}"))
     if not sin_oposicion or not diagrama.get("jugadores_defensa"):
@@ -392,7 +441,7 @@ def _sin_defensores_si_no_hay(diagrama: dict, nombre: str, descripcion: str) -> 
     limpio = dict(diagrama, jugadores_defensa=[])
     limpio["movimientos"] = [m for m in diagrama.get("movimientos", [])
                              if m.get("de") not in ids and m.get("a") not in ids]
-    logger.info(f"  · Defensores quitados del diagrama de '{nombre}' (el texto lo declara sin oposición)")
+    logger.info("Defensores quitados del diagrama sin oposición")
     return limpio
 
 
@@ -556,7 +605,7 @@ Genera SOLO el JSON (sin explicaciones):"""
 
     error = _validar_diagrama(diagrama, nombre)
     if error:
-        logger.warning(f"  ✗ Diagrama inválido para '{nombre}': {error}. Reintentando...")
+        logger.warning("Diagrama inválido. Reintentando...")
         prompt_retry = (
             prompt
             + f"\n\nTu intento anterior tenía este error, corrígelo: {error}\n"
@@ -568,7 +617,7 @@ Genera SOLO el JSON (sin explicaciones):"""
             return None
         error = _validar_diagrama(diagrama, nombre)
         if error:
-            logger.warning(f"  ✗ Diagrama sigue inválido tras reintento para '{nombre}': {error}")
+            logger.warning("Diagrama inválido tras el reintento")
             return None
 
     diagrama = _sin_defensores_si_no_hay(diagrama, nombre, descripcion)

@@ -93,7 +93,10 @@ Un jugador muy marcado de cerca sin botar tiene 5 segundos para pasar, botar o t
 Tras obtener el control del balón en pista trasera, el equipo tiene 8 segundos para avanzar a pista delantera.
 
 ### 24 segundos (Art. 29)
-El equipo con control del balón debe efectuar un tiro a canasta que toque el aro o que entre en la canasta en 24 segundos. Si lo intenta en los últimos 14 segundos y el balón vuelve al equipo atacante, se restablecen 14 segundos.
+El balón debe salir de las manos del tirador antes de que suene la señal de los 24 segundos y después tocar el aro o entrar en la canasta.
+
+### Reloj de posesión tras un rebote (Art. 29.2.7)
+Tras un tiro que toca el aro rival y no entra, el reloj de posesión se reinicia a 14 segundos si el mismo equipo recupera el balón (rebote ofensivo). Si el rival obtiene el control (rebote defensivo), dispone de 24 segundos. La regla se aplica aunque quedaran más de 14 segundos antes del tiro.
 
 ### Violación de pista trasera (Art. 30)
 El equipo que controla el balón en pista delantera no puede devolver el balón a su pista trasera.

@@ -2,12 +2,14 @@ const csrf = document.querySelector('[name=csrfmiddlewaretoken]').value;
 let currentResult = null;
 let currentObjetivo = '';
 let currentEdad = '';
+let currentEdadCodigo = '';
 let currentEdadSlug = 'general';
 let currentDuracion = 0;
 let currentMode = 'sesion';
 let currentBloques = [];
 let currentEjercicios = [];
 let selectedEjercicios = new Set();
+let sessionOperation = null;
 
 // ── Textos de la interfaz: en español están en el propio código; en inglés vienen del catálogo del servidor ──
 const UI_T = (() => {
@@ -39,7 +41,21 @@ function iniciarCuentaAtras(segundos) {
 }
 function detenerCuentaAtras() {
     if (_cuentaAtras) { clearInterval(_cuentaAtras); _cuentaAtras = null; }
-    ['btn-generar', 'btn-reglamento'].forEach(id => { document.getElementById(id).disabled = false; });
+    actualizarBotonesPeticion();
+}
+
+function actualizarBotonesPeticion() {
+    const limitado = _cuentaAtras !== null;
+    document.getElementById('btn-generar').disabled = limitado || sessionOperation !== null;
+    document.getElementById('btn-reglamento').disabled = limitado || _rgEnCurso;
+}
+
+function abandonarSesion() {
+    const control = sessionOperation;
+    sessionOperation = null;
+    if (control) control.abort();
+    actualizarBotonesPeticion();
+    restaurarBotonReprompt();
 }
 // Error de una petición: si es el límite (429) con tiempo conocido, cuenta atrás; si no, el mensaje de siempre.
 function errorDePeticion(data, status) {
@@ -65,6 +81,8 @@ function showFormAviso(msg) {
 // ── Mode tabs ──────────────────────────────────────────────────────────────
 document.querySelectorAll('.mode-tab:not(.mode-link)').forEach(btn => {
     btn.addEventListener('click', () => {
+        if (currentMode === btn.dataset.mode) return;
+        abandonarSesion();
         currentMode = btn.dataset.mode;
         document.querySelectorAll('.mode-tab:not(.mode-link)').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
@@ -73,12 +91,6 @@ document.querySelectorAll('.mode-tab:not(.mode-link)').forEach(btn => {
         showEmpty();
     });
 });
-
-// Enlace directo desde otras páginas (p. ej. «Reglamento» en Jugadas).
-if (location.hash === '#reglamento') {
-    const tabReg = document.querySelector('.mode-tab[data-mode="reglamento"]');
-    if (tabReg) tabReg.click();
-}
 
 // ── Desplegables a medida (edad, duración) ──────────────────────────────────
 document.querySelectorAll('.dd').forEach(dd => {
@@ -149,6 +161,7 @@ document.querySelectorAll('.chip[data-fill-pregunta]').forEach(chip => {
 
 // ── Volver a la entrada desde resultados ────────────────────────────────────
 document.getElementById('btn-nueva').addEventListener('click', () => {
+    abandonarSesion();
     clearFormError();           // el aviso era de la sesión que se deja
     showEmpty();
     document.getElementById(currentMode === 'sesion' ? 'objetivo' : 'pregunta').focus();
@@ -210,7 +223,7 @@ function rgAmbitoTexto(ambito) {
 }
 
 async function consultarReglamento() {
-    if (_rgEnCurso) return;
+    if (currentMode !== 'reglamento' || _rgEnCurso || _cuentaAtras !== null) return;
     const caja = document.getElementById('pregunta');
     const pregunta = caja.value.trim();
     if (!pregunta) { showFormError(tr('Escribe una pregunta.')); return; }
@@ -265,7 +278,7 @@ async function consultarReglamento() {
         clearInterval(reloj);
         clearTimeout(corte);
         _rgEnCurso = false;
-        document.getElementById('btn-reglamento').disabled = _cuentaAtras !== null;
+        actualizarBotonesPeticion();
     }
 }
 
@@ -276,8 +289,8 @@ document.getElementById('btn-rg-limpiar').addEventListener('click', () => {
 });
 
 async function generar() {
+    if (currentMode !== 'sesion' || sessionOperation || _cuentaAtras !== null) return;
     const objetivo = document.getElementById('objetivo').value.trim();
-    if (!objetivo) { showFormError(tr('Describe qué quieres trabajar en el entrenamiento.')); return; }
     clearFormError();
 
     const edad = document.getElementById('edad').value;
@@ -285,10 +298,9 @@ async function generar() {
     const duracion = parseInt(document.getElementById('duracion').value) || null;
     const maxJugadores = parseInt(document.getElementById('max-jugadores').value) || null;
 
-    currentObjetivo = objetivo;
-    currentEdad = document.getElementById('edad').options[document.getElementById('edad').selectedIndex].text;
-    currentEdadSlug = edad ? edad.toLowerCase() : 'general';
-    currentDuracion = duracion || 0;
+    const edadTexto = document.getElementById('edad').options[document.getElementById('edad').selectedIndex].text;
+    const control = new AbortController();
+    sessionOperation = control;
 
     showLoading();
 
@@ -302,21 +314,34 @@ async function generar() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
             body: JSON.stringify(payload),
+            signal: control.signal,
         });
         const data = await resp.json().catch(() => ({}));
+        if (sessionOperation !== control) return;
         if (!resp.ok) {
             const msg = errorDePeticion(data, resp.status);
             if (msg === null) { hideLoading(); showEmpty(); return; }       // límite: ya hay cuenta atrás
             throw new Error(msg);
         }
-        if (data.duracion) currentDuracion = data.duracion;
+        if (!(data.sesion || data.texto)) throw new Error(tr('Error del servidor ({status})', { status: resp.status }));
+        currentObjetivo = data.objetivo || objetivo;
+        currentEdad = edad ? edadTexto : (data.edad || edadTexto);
+        currentEdadCodigo = data.edad || edad;
+        currentEdadSlug = (currentEdadCodigo || 'general').toLowerCase();
+        currentDuracion = data.duracion || duracion || 0;
         currentResult = data;
         renderResults(data, false);       // se pinta sin mostrarlo: primero el aviso compacto con las dos opciones
         mostrarListo(data);
     } catch (e) {
+        if (sessionOperation !== control) return;
         hideLoading();
         showEmpty();
         showFormError(tr('Error: {msg}', { msg: e.message }));
+    } finally {
+        if (sessionOperation === control) {
+            sessionOperation = null;
+            actualizarBotonesPeticion();
+        }
     }
 }
 
@@ -421,102 +446,119 @@ function renderBloqueSeccion(texto) {
     return out;
 }
 
+function bloquesDeSesion(texto) {
+    const bloques = [];
+    let actual = { clave: '', lineas: [] };
+    for (const linea of texto.split('\n')) {
+        const limpia = linea.trim();
+        const cabecera = limpia.replace(/\*\*/g, '');
+        const ejercicio = cabecera.match(/^Ejercicio (\d+(?:\.\d+)?)\s*(?:\((?:variante de\s+\"[^\"\r\n]*\"|[^)\r\n]*)\))?\s*:/i);
+        const seccion = limpia.match(/^\*\*(Calentamiento|Parte principal|Descanso|Vuelta a la calma|Fundamentos)(?=\s*\(|\*\*)/i);
+        if (ejercicio || seccion) {
+            if (actual.lineas.length) bloques.push(actual);
+            const clave = ejercicio ? ejercicio[1] : seccion[1].toLowerCase().replace(/ /g, '_');
+            actual = { clave, lineas: [] };
+        }
+        actual.lineas.push(linea);
+    }
+    if (actual.lineas.length) bloques.push(actual);
+    return bloques.map(({ clave, lineas }) => ({ clave, texto: lineas.join('\n') }));
+}
+
+function asociarDiagramas(diagramas, bloques) {
+    const grupos = new Map();
+    const nombres = new Map();
+    for (const bloque of bloques) {
+        if (!/^\d/.test(bloque.clave)) continue;
+        const titulo = bloque.texto.split('\n', 1)[0].replace(/\*\*/g, '').trim();
+        const variante = titulo.match(/variante de\s+"([^"]+)"/i);
+        const nombre = variante ? variante[1] : titulo.replace(/^Ejercicio \d+(?:\.\d+)?\s*(?:\((?:variante de\s+\"[^\"\r\n]*\"|[^)\r\n]*)\))?\s*:\s*/i, '');
+        const normal = nombre.replace(/\[ej_\d+\]/g, '').trim().replace(/^"|"$/g, '').toLowerCase();
+        if (!nombres.has(normal)) nombres.set(normal, []);
+        nombres.get(normal).push(bloque.clave);
+    }
+    for (const d of diagramas) {
+        let clave = d.bloque;
+        if (!clave) {
+            // Older responses expose library IDs, which distinguish phases from homonymous exercises.
+            if (/^calentamiento(?:$|:)/i.test(d.id || '') || /^Calentamiento: /i.test(d.nombre || '')) clave = 'calentamiento';
+            else if (d.id === 'vuelta_a_la_calma' || /^Vuelta a la calma: /i.test(d.nombre || '')) clave = 'vuelta_a_la_calma';
+            else {
+                const candidatos = nombres.get(String(d.nombre || '').trim().toLowerCase()) || [];
+                clave = candidatos.find(c => grupos.get(c)?.[0].id === d.id)
+                    || candidatos.find(c => !grupos.has(c));
+            }
+        }
+        if (!clave) continue;
+        if (!grupos.has(clave)) grupos.set(clave, []);
+        grupos.get(clave).push({ ...d, bloque: clave });
+    }
+    return grupos;
+}
+
+function renderDiagramas(diagramas) {
+    return (diagramas || []).filter(d => !esPlaceholderDiagrama(d)).map(d =>
+        (d.titulo ? "<div class='diagrama-label'>" + escHtml(d.titulo) + "</div>" : '') +
+        "<div class='diagrama-wrap'>" + d.svg + "</div>"
+    ).join('');
+}
+
 // ── Render sesión ──────────────────────────────────────────────────────────
 function renderResults(data, mostrar = true) {
     document.getElementById('results-heading').textContent = 'Sesión de entrenamiento generada';
-    const texto = (data.sesion || data.texto || '').replace(/\[ej_\d+\]\s*/g, '');
-    const todosDiagramas = data.diagramas || [];
-    // El calentamiento lleva sus diagramas aparte: los de los ejercicios se reparten por orden de aparición.
-    const esDiagCalentamiento = d => /^Calentamiento: /.test(d.nombre || '');
-    const diagramas = todosDiagramas.filter(d => !esDiagCalentamiento(d));
-    const diagCalentamiento = todosDiagramas.filter(esDiagCalentamiento);
-
-    // Agrupar diagramas por nombre de ejercicio (para multifase)
-    const diagGroups = [];
-    let di = 0;
-    while (di < diagramas.length) {
-        const nom = diagramas[di].nombre;
-        const grp = [];
-        while (di < diagramas.length && diagramas[di].nombre === nom) grp.push(diagramas[di++]);
-        diagGroups.push(grp);
-    }
-
+    const bloques = data.bloques?.length
+        ? data.bloques.map(b => ({ ...b, clave: b.bloque }))
+        : bloquesDeSesion(data.sesion || data.texto || '');
+    const diagramas = asociarDiagramas(data.diagramas || [], bloques);
+    data.diagramas = Array.from(diagramas.values()).flat();
     let html = '';
-
-    // Parsear texto en bloques (secciones y ejercicios). Se guarda en
-    // currentBloques (no solo local) para poder sustituir un único bloque tras
-    // un reprompt y reconstruir el texto completo sin tocar el resto.
-    const lineas = texto.split('\n');
-    let bloques = [], bloque = [], ejIdx = -1;
-    for (const linea of lineas) {
-        if (/^\s*Ejercicio \d+/.test(linea)) {
-            if (bloque.length) bloques.push({ ejIdx, texto: bloque.join('\n') });
-            ejIdx++;
-            bloque = [linea];
-        } else {
-            bloque.push(linea);
-        }
-    }
-    if (bloque.length) bloques.push({ ejIdx, texto: bloque.join('\n') });
     currentBloques = bloques;
     currentEjercicios = [];
     selectedEjercicios = new Set();
 
-    let ejercicioNum = 0;
     bloques.forEach((b, bloqueIdx) => {
-        const mCal = b.texto.match(/^\s*(\*\*CALENTAMIENTO[^\n]*\*\*)\n([\s\S]*?)(\n\s*\*\*PARTE PRINCIPAL\*\*[\s\S]*)?$/i);
-        if (mCal) {
-            const nombre = ((mCal[2].match(/Juego:\s*([^\n]+)/) || [])[1] || 'Calentamiento').trim();
-            currentEjercicios.push({ bloqueIdx, esCalentamiento: true, cabecera: mCal[1], nombre,
-                                     descripcion: mCal[2].trim(), tras: mCal[3] || '',
-                                     diagNombre: diagCalentamiento.length ? diagCalentamiento[0].nombre : 'Calentamiento: ' + nombre });
+        const [cabecera, ...lineas] = b.texto.replace(/\[ej_\d+\][ \t]*/g, '').split('\n');
+        const cuerpo = lineas.join('\n').trim();
+        const dibujos = diagramas.get(b.clave);
+        if (b.clave === 'calentamiento') {
+            const nombre = ((cuerpo.match(/Juego:\s*([^\n]+)/) || [])[1] || 'Calentamiento').trim();
+            currentEjercicios.push({ bloqueIdx, clave: b.clave, esCalentamiento: true, cabecera, nombre,
+                                     descripcion: cuerpo });
             const ejN = currentEjercicios.length - 1;
-            html += `<h2 class='section-title'>${escHtml(mCal[1].replace(/[*]/g, ''))}</h2>`;
+            html += "<h2 class='section-title'>" + escHtml(cabecera.replace(/\*\*/g, '')) + "</h2>";
             html += `<div class="ejercicio-block" data-ej-idx="${ejN}">`;
             html += `<label class="ej-select"><input type="checkbox" class="ej-checkbox" data-ej-idx="${ejN}"> Editar el calentamiento</label>`;
-            for (const d of diagCalentamiento) {
-                if (esPlaceholderDiagrama(d)) continue;
-                if (d.titulo) html += `<div class='diagrama-label'>${escHtml(d.titulo)}</div>`;
-                html += `<div class='diagrama-wrap'>${d.svg}</div>`;
-            }
-            html += `<div class='sesion-card estructurada'>${renderCampos(mCal[2])}</div></div>`;
-            if (mCal[3]) html += renderBloqueSeccion(mCal[3]);
+            html += renderDiagramas(dibujos);
+            html += "<div class='sesion-card estructurada'>" + renderCampos(cuerpo) + "</div></div>";
             return;
         }
-        if (/^\s*Ejercicio \d+/.test(b.texto)) {
-            const ls = b.texto.split('\n');
-            const titulo = ls[0].trim();
-            const resto  = ls.slice(1).join('\n').trim();
-            const headerLine = (titulo.match(/^(Ejercicio \d+(?:\.\d+)?)/) || [null, titulo])[1];
-            const nombre = titulo.replace(/^Ejercicio \d+(?:\.\d+)?\s*(?:\([^)]*\))?\s*:\s*/, '').trim();
-            const diagNombre = (ejercicioNum < diagGroups.length && diagGroups[ejercicioNum][0])
-                ? diagGroups[ejercicioNum][0].nombre : nombre;
-
-            currentEjercicios.push({ bloqueIdx, headerLine, nombre, descripcion: resto, diagNombre });
+        if (/^\d/.test(b.clave)) {
+            const titulo = cabecera.replace(/\*\*/g, '').trim();
+            const headerLine = 'Ejercicio ' + b.clave;
+            const nombre = titulo.match(/variante de\s+"([^"]+)"/i)?.[1] || titulo.replace(/^Ejercicio \d+(?:\.\d+)?\s*(?:\((?:variante de\s+\"[^\"\r\n]*\"|[^)\r\n]*)\))?\s*:\s*/i, '').trim();
+            currentEjercicios.push({ bloqueIdx, clave: b.clave, headerLine, nombre, descripcion: cuerpo });
             const ejN = currentEjercicios.length - 1;
 
             html += `<div class="ejercicio-block" data-ej-idx="${ejN}">`;
             html += `<label class="ej-select"><input type="checkbox" class="ej-checkbox" data-ej-idx="${ejN}"> Editar este ejercicio</label>`;
             html += `<h3 class='ejercicio-title'>${escHtml(titulo)}</h3>`;
 
-            // Mostrar los diagramas del ejercicio (multifase). Si no hay diagrama (placeholder de «no
-            // disponible» o «juego libre») no se pinta nada: el hueco se conserva en la lista, no en la pantalla.
-            if (ejercicioNum < diagGroups.length) {
-                for (const d of diagGroups[ejercicioNum]) {
-                    if (esPlaceholderDiagrama(d)) continue;
-                    if (d.titulo) html += `<div class='diagrama-label'>${escHtml(d.titulo)}</div>`;
-                    html += `<div class='diagrama-wrap'>${d.svg}</div>`;
-                }
-            }
-
-            if (resto) html += `<div class='sesion-card estructurada'>${renderCampos(resto)}</div>`;
+            html += renderDiagramas(dibujos);
+            if (cuerpo) html += "<div class='sesion-card estructurada'>" + renderCampos(cuerpo) + "</div>";
             html += `</div>`;
-            ejercicioNum++;
         } else {
             html += renderBloqueSeccion(b.texto);
+            if (b.clave === 'vuelta_a_la_calma') html += renderDiagramas(dibujos);
         }
     });
 
+    if (data.objetivo_automatico) html = "<div class='sesion-card'><strong>" + escHtml(tr('Objetivo sugerido')) + '</strong> · ' + escHtml(data.objetivo) + '</div>' + html;
+    const cobertura = Object.entries(data.cobertura_min || {});
+    if (cobertura.length) {
+        html = "<div class='sesion-card'>Minutos en fichas de la biblioteca · " +
+            cobertura.map(([tema, minutos]) => escHtml(tema) + ' ' + Number(minutos) + ' min').join(' · ') +
+            '</div>' + html;
+    }
     document.getElementById('resultado-contenido').innerHTML = html;
     document.querySelectorAll('.ej-checkbox').forEach(cb => {
         cb.addEventListener('change', () => {
@@ -602,19 +644,28 @@ function textoAvisos(avisos) {
     return lista.length ? 'Aviso: ' + lista.join(' ') : '';
 }
 
-// Diagramas de la sesión tras corregir un ejercicio: los nuevos ocupan EN SU MISMA POSICIÓN el sitio de los viejos
-// (diagGroups se reconstruye por orden de array, así que un filter+push desalinearía los de los ejercicios
-// siguientes). Si la corrección no trae diagrama (solo tocó el texto), se conserva el que ya había.
-function reemplazarDiagramas(diagramas, diagNombre, nuevoNombre, nuevos) {
+// Keep other blocks and their phases intact, even when two exercises share a name.
+function reemplazarDiagramas(diagramas, clave, nuevoNombre, nuevos) {
     if (!nuevos || nuevos.length === 0) return diagramas.slice();
-    const primeraPos = diagramas.findIndex(d => d.nombre === diagNombre);
+    const primeraPos = diagramas.findIndex(d => d.bloque === clave);
     const insertarEn = primeraPos === -1 ? diagramas.length : primeraPos;
-    const resto = diagramas.filter(d => d.nombre !== diagNombre);
-    resto.splice(insertarEn, 0, ...nuevos.map(d => ({ id: diagNombre, nombre: nuevoNombre, titulo: d.titulo || '', svg: d.svg })));
+    const resto = diagramas.filter(d => d.bloque !== clave);
+    const id = diagramas[primeraPos]?.id || clave;
+    resto.splice(insertarEn, 0, ...nuevos.map(d => ({
+        ...d, id, bloque: clave, nombre: nuevoNombre, titulo: d.titulo || '', origen: d.origen || 'modelo',
+    })));
     return resto;
 }
 
 const repromptTextarea = document.getElementById('reprompt-instruccion');
+const repromptButton = document.getElementById('btn-reprompt');
+const repromptButtonContent = repromptButton.innerHTML;
+
+function restaurarBotonReprompt() {
+    repromptButton.disabled = false;
+    repromptButton.innerHTML = repromptButtonContent;
+}
+
 repromptTextarea.addEventListener('input', () => {
     repromptTextarea.style.height = 'auto';
     repromptTextarea.style.height = repromptTextarea.scrollHeight + 'px';
@@ -622,74 +673,90 @@ repromptTextarea.addEventListener('input', () => {
 repromptTextarea.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); aplicarReprompt(); }
 });
-document.getElementById('btn-reprompt').addEventListener('click', aplicarReprompt);
+repromptButton.addEventListener('click', aplicarReprompt);
 
 async function aplicarReprompt() {
+    if (currentMode !== 'sesion' || sessionOperation) return;
     const instruccion = document.getElementById('reprompt-instruccion').value.trim();
     if (!instruccion) { showFormError(tr('Describe qué quieres cambiar.')); return; }
     if (!currentResult || selectedEjercicios.size === 0) return;
     clearFormError();
 
-    const btn = document.getElementById('btn-reprompt');
     const idxs = Array.from(selectedEjercicios);
+    const ejercicios = currentEjercicios;
+    const bloques = currentBloques.map(b => ({ ...b }));
+    const resultado = { ...currentResult };
+    const edad = currentEdadCodigo;
+    const objetivo = currentObjetivo;
     const avisosReprompt = [];
-    btn.disabled = true;
+    const errores = [];
+    const control = new AbortController();
+    sessionOperation = control;
+    repromptButton.disabled = true;
+    try {
+        for (const [pos, idx] of idxs.entries()) {
+            const ej = ejercicios[idx];
+            repromptButton.textContent = tr('Corrigiendo {i}/{n}…', { i: pos + 1, n: idxs.length });
+            try {
+                const resp = await fetch(document.querySelector('[data-reprompt]').dataset.reprompt, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
+                    body: JSON.stringify({
+                        edad, objetivo, nombre: ej.nombre, descripcion: ej.descripcion.slice(0, 2000),
+                        instruccion, es_calentamiento: !!ej.esCalentamiento,
+                    }),
+                    signal: control.signal,
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (sessionOperation !== control) return;
+                const corregido = data.ejercicio;
+                if (!resp.ok || !corregido || Object.keys(corregido).length === 0) {
+                    throw new Error(data.error || tr('Error del servidor ({status})', { status: resp.status }));
+                }
 
-    for (const idx of idxs) {
-        const ej = currentEjercicios[idx];
-        btn.textContent = tr('Corrigiendo {i}/{n}…', { i: idxs.indexOf(idx) + 1, n: idxs.length });
-        try {
-            const resp = await fetch(document.querySelector('[data-reprompt]').dataset.reprompt, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
-                body: JSON.stringify({
-                    edad: document.getElementById('edad').value,
-                    objetivo: currentObjetivo,
-                    nombre: ej.nombre,
-                    descripcion: ej.descripcion.slice(0, 2000),
-                    instruccion,
-                    es_calentamiento: !!ej.esCalentamiento,
-                }),
-            });
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok) throw new Error(data.error || `Error del servidor (${resp.status})`);
-
-            const nuevoEjercicio = data.ejercicio || {};
-            const nuevasDiagramas = data.diagramas || [];
-            avisosReprompt.push(...(nuevoEjercicio.avisos || []));
-
-            // Sustituir el texto del bloque, conservando la numeración "Ejercicio N".
-            let nuevoNombre = nuevoEjercicio.nombre || ej.nombre;
-            if (ej.esCalentamiento) {
-                // Mismo formato «Juego:/Reglas:» que el calentamiento original; lo que sigue (parte principal) no cambia.
-                const puntos = Array.isArray(nuevoEjercicio.puntos_clave) && nuevoEjercicio.puntos_clave.length
-                    ? `\nPuntos clave:\n${nuevoEjercicio.puntos_clave.map(p => `- ${p}`).join('\n')}` : '';
-                currentBloques[ej.bloqueIdx].texto = `${ej.cabecera}\nJuego: ${nuevoNombre}\nReglas:\n` +
-                    `${String(nuevoEjercicio.descripcion || '').trim()}${puntos}` + (ej.tras ? `\n${ej.tras.replace(/^\n+/, '\n')}` : '');
-                nuevoNombre = 'Calentamiento: ' + nuevoNombre;
-            } else {
-                currentBloques[ej.bloqueIdx].texto = formatEjercicioTexto(ej.headerLine, nuevoEjercicio, ej);
+                const nombre = corregido.nombre || ej.nombre;
+                const bloque = bloques[ej.bloqueIdx];
+                bloque.nombre = nombre;
+                bloque.ficha_id = null;
+                const separador = bloque.texto.match(/\n[ \t\n]*$/)?.[0] || '';
+                if (ej.esCalentamiento) {
+                    const puntos = Array.isArray(corregido.puntos_clave) && corregido.puntos_clave.length
+                        ? '\nPuntos clave:\n' + corregido.puntos_clave.map(p => '- ' + p).join('\n') : '';
+                    bloque.texto = ej.cabecera + '\nJuego: ' + nombre + '\nReglas:\n'
+                        + String(corregido.descripcion || '').trim() + puntos + separador;
+                } else {
+                    bloque.texto = formatEjercicioTexto(ej.headerLine, { ...corregido, nombre }, ej) + separador;
+                }
+                resultado.diagramas = reemplazarDiagramas(resultado.diagramas || [], ej.clave,
+                    ej.esCalentamiento ? 'Calentamiento: ' + nombre : nombre, data.diagramas);
+                avisosReprompt.push(...(corregido.avisos || []));
+            } catch (e) {
+                if (sessionOperation !== control) return;
+                errores.push(tr('Error corrigiendo "{nombre}": {msg}', { nombre: ej.nombre, msg: e.message }));
             }
+        }
 
-            // Sustituir sus diagramas en su misma posición (ver reemplazarDiagramas).
-            currentResult.diagramas = reemplazarDiagramas(
-                currentResult.diagramas || [], ej.diagNombre, nuevoNombre, nuevasDiagramas);
-        } catch (e) {
-            showFormError(tr('Error corrigiendo "{nombre}": {msg}', { nombre: ej.nombre, msg: e.message }));
+        if (errores.length < idxs.length) {
+            delete resultado.cobertura_min;
+            if (resultado.bloques?.length) {
+                resultado.bloques = bloques.map(({ clave, ...b }) => b);
+                resultado.sesion = bloques.map(b => b.texto).join('\n\n');
+            } else {
+                resultado.sesion = bloques.map(b => b.texto).join('\n');
+            }
+            currentResult = resultado;
+            renderResults(resultado);
+        }
+        if (errores.length) showFormError(errores.join(' '));
+        const aviso = textoAvisos(avisosReprompt);
+        if (aviso) showFormAviso(aviso);
+    } finally {
+        if (sessionOperation === control) {
+            sessionOperation = null;
+            restaurarBotonReprompt();
+            actualizarBotonesPeticion();
         }
     }
-
-    // Reconstruir el texto completo de la sesión a partir de los bloques (solo
-    // cambió el/los que se corrigieron) y volver a pintar todo con los datos ya
-    // actualizados, para que "Nueva consulta" y las descargas reflejen el cambio.
-    currentResult.sesion = currentBloques.map(b => b.texto).join('\n');
-    repromptTextarea.value = '';
-    repromptTextarea.style.height = 'auto';
-    btn.disabled = false;
-    btn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3.2h-3.2"/></svg> ' + tr('Aplicar cambio');
-    renderResults(currentResult);
-    const aviso = textoAvisos(avisosReprompt);
-    if (aviso) showFormAviso(aviso);
 }
 
 function escHtml(s) {
@@ -709,8 +776,9 @@ document.getElementById('btn-txt').addEventListener('click', () => {
 });
 
 // Pide el PDF y lo descarga; sirve para el botón de los resultados y para el aviso compacto.
-async function descargarPdf(btn) {
+async function descargarPdf(btn, formato = 'completo') {
     if (!currentResult) return { ok: false, error: tr('No hay sesión') };
+    const slug = currentEdadSlug;
     const htmlOriginal = btn.innerHTML;       // conserva el icono
     btn.textContent = tr('Generando PDF…');
     btn.disabled = true;
@@ -720,6 +788,8 @@ async function descargarPdf(btn) {
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
             body: JSON.stringify({
                 sesion: currentResult.sesion || currentResult.texto || '',
+                formato,
+                avisos: currentResult.avisos || [],
                 edad: currentEdad,
                 objetivo: currentResult.objetivo_resumen || currentObjetivo,   // resumen: un objetivo largo llenaría la portada
                 duracion: currentDuracion,
@@ -730,7 +800,7 @@ async function descargarPdf(btn) {
         const blob = await resp.blob();
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = `sesion_${currentEdadSlug}.pdf`;
+        a.download = `sesion_${slug}${formato === 'pista' ? '_pista' : ''}.pdf`;
         a.click();
         URL.revokeObjectURL(a.href);
         return { ok: true };
@@ -742,6 +812,14 @@ async function descargarPdf(btn) {
     }
 }
 
+for (const id of ['btn-pista', 'listo-pista']) {
+    const btn = document.getElementById(id);
+    btn.addEventListener('click', async () => {
+        const r = await descargarPdf(btn, 'pista');
+        if (id === 'listo-pista') document.getElementById('listo-aviso').textContent = r.ok ? 'PDF de pista descargado.' : r.error;
+        else if (!r.ok) showFormError(r.error);
+    });
+}
 document.getElementById('btn-pdf').addEventListener('click', async () => {
     const r = await descargarPdf(document.getElementById('btn-pdf'));
     if (!r.ok) {
@@ -882,8 +960,7 @@ function showLoading(modo) {
 function hideLoading() {
     detenerMensajes();
     document.getElementById('loading').classList.remove('visible');
-    document.getElementById('btn-generar').disabled = _cuentaAtras !== null;
-    document.getElementById('btn-reglamento').disabled = _cuentaAtras !== null;
+    actualizarBotonesPeticion();
 }
 // Aviso compacto al terminar la sesión: elegir entre verla en la web o bajar el PDF.
 let _avisoSesion = '';
@@ -892,6 +969,7 @@ function mostrarListo(data) {
     const n = (typeof currentEjercicios !== 'undefined') ? currentEjercicios.length : 0;
     const partes = [currentEdadSlug !== 'general' ? currentEdad : '', currentDuracion ? currentDuracion + ' min' : '',
                     n ? n + ' ejercicios' : ''].filter(Boolean);
+    if (data.objetivo_automatico) partes.push(data.objetivo);
     document.getElementById('listo-meta').textContent = partes.join(' · ');
     _avisoSesion = textoAvisos(data.avisos);
     document.getElementById('listo-aviso').textContent = _avisoSesion;
@@ -906,4 +984,8 @@ function showResults() {
     document.getElementById('reglamento-hilo').style.display = 'none';
     document.getElementById('btn-nueva-txt').textContent = currentMode === 'reglamento' ? 'Nueva consulta' : 'Nueva sesión';
     document.getElementById('results').classList.add('visible');
+}
+
+if (location.hash === '#reglamento') {
+    document.querySelector('.mode-tab[data-mode="reglamento"]')?.click();
 }

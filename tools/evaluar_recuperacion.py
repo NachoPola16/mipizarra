@@ -100,38 +100,30 @@ def resumen(rangos: list[int | None]) -> dict:
     return r
 
 
-def _indexar() -> None:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import indexar_colecciones as ic
-
-    def subcarpetas(base: Path) -> list:
-        return sorted(d for d in base.iterdir() if d.is_dir()) if base.exists() else []
-
-    ic.indexar_coleccion("teoria_md", [ic.TEORIA_MD_DIR])
-    ic.indexar_coleccion("reglamento_md", [(d, d.name) for d in subcarpetas(ic.REGLAMENTO_DIR)])
-    ic.escribir_marca(ic.CHROMA_DB_DIR, ic.EMBED_MODEL)
-
-
 def _evaluar(modelo: str, ruta_db: str, detalle: bool) -> dict:
     import chromadb
     from llama_index.embeddings.ollama import OllamaEmbedding
+    from vigencia_reglamento import filtro_reglamento_vigente
 
     embed = OllamaEmbedding(model_name=modelo, base_url=os.environ.get("OLLAMA_URL", "http://ollama:11434"))
     cliente = chromadb.PersistentClient(path=ruta_db)
     colecciones = {c: cliente.get_collection(c) for c in COLECCIONES_MD}
-    cuerpo = {c: col.get(include=["documents"])["documents"] for c, col in colecciones.items()}
+    if (colecciones["reglamento_md"].metadata or {}).get("vigencia_version") != 1:
+        raise ValueError("El índice de reglamento requiere reindexación")
 
     rangos, fallos, sin_respuesta = [], [], []
     for id_, coleccion, ambito, pregunta, terminos in PREGUNTAS:
-        # comprobación de la propia pregunta: la respuesta tiene que estar en algún fragmento de la colección
-        if not any(contiene(d, terminos) for d in cuerpo[coleccion]):
+        col = colecciones[coleccion]
+        filtro = {}
+        if coleccion == "reglamento_md":
+            filtro["where"] = filtro_reglamento_vigente({"ambito": ambito} if ambito else None)
+        cuerpo = col.get(include=["documents"], **filtro)["documents"]
+        if not any(contiene(d, terminos) for d in cuerpo):
             sin_respuesta.append(id_)
             continue
         consulta = dict(query_embeddings=[embed.get_text_embedding(pregunta)], n_results=PROFUNDIDAD,
-                        include=["documents"])
-        if ambito:
-            consulta["where"] = {"ambito": ambito}
-        docs = colecciones[coleccion].query(**consulta)["documents"][0]
+                        include=["documents"], **filtro)
+        docs = col.query(**consulta)["documents"][0]
         r = rango(docs, terminos)
         rangos.append(r)
         if detalle or r is None or r > 3:
@@ -146,11 +138,21 @@ def main(argv=None) -> int:
     ap.add_argument("--detalle", action="store_true", help="muestra el rango de todas las preguntas")
     args = ap.parse_args(argv)
 
-    modelo = os.environ.get("EMBED_MODEL", "nomic-embed-text")
-    ruta_db = os.environ.get("CHROMA_DB_DIR", "/app/data/chroma_db")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import indexar_colecciones as ic
+    from modelo_indice import desajuste, leer_marca, ruta_activa
+
+    modelo, ruta_db = ic.EMBED_MODEL, ic.CHROMA_DB_DIR
     if args.indexar:
-        _indexar()
-    res = _evaluar(modelo, ruta_db, args.detalle)
+        ruta = ic.reindexar()
+    else:
+        ruta = ruta_activa(ruta_db)
+    aviso = desajuste(ruta, modelo)
+    if aviso:
+        if leer_marca(ruta) is not None:
+            ap.error(aviso)
+        print(aviso, file=sys.stderr)
+    res = _evaluar(modelo, str(ruta), args.detalle)
 
     print(f"\nModelo: {modelo} | base: {ruta_db} | preguntas evaluadas: {res['n']}")
     if res["sin_respuesta"]:

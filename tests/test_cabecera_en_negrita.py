@@ -15,6 +15,18 @@ def test_extraer_bloques_reconoce_la_cabecera_en_negrita():
     assert nombre_de_cabecera(bloques["ej:3"]) == "Pase en movimiento por la banda"
 
 
+def test_markdown_restarts_do_not_turn_instructions_into_drills():
+    texto = ("Ejercicio 2: ## EJERCICIOS DE LA SESIÓN:\n"
+             "### Ejercicios con ficha del entrenador ya incluidos.\n"
+             "Ejercicio 5: ### Ejercicio 2: Tiro tras bote\nOrganización: En parejas.\n"
+             "#### **Ejercicio 3: Bote atrás**\nOrganización: Un balón por persona.")
+    bloques = extraer_bloques(texto)
+    assert set(bloques) == {"ej:2", "ej:3"}
+    assert nombre_de_cabecera(bloques["ej:2"]) == "Tiro tras bote"
+    assert nombre_de_cabecera(bloques["ej:3"]) == "Bote atrás"
+    assert "entrenador" not in str(bloques)
+
+
 def test_un_hueco_cuyo_ejercicio_llega_con_cabecera_en_negrita_no_se_pierde(monkeypatch):
     for cabecera in ("**Ejercicio 3: Pase en movimiento por la banda**", "Ejercicio 3: **Pase en movimiento por la banda**",
                      "Ejercicio 3: Pase en movimiento por la banda"):

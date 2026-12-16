@@ -15,6 +15,7 @@
 
     var fichas = [];          // todas, con los cambios aplicados
     var modificadas = {};     // id → true
+    var revisiones = {};
     var desfasadas = {};      // id → true: el español cambió después de la última revisión del inglés
     var inglesRevisado = false;   // «el inglés está al día» pulsado en la ficha abierta (se guarda con ella)
     var visibles = [];        // las que pasan el filtro
@@ -361,13 +362,13 @@
         if (!actual || $('fi-guardar').disabled) return;
         var id = actual.id;
         estado('Guardando…'); $('fi-guardar').disabled = true;
-        api(URL_FICHA.replace('__ID__', id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ficha: lee() }) })
+        api(URL_FICHA.replace('__ID__', id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ficha: lee(), revision: revisiones[id] }) })
             .then(function (r) {
                 if (!r.ok) {
                     muestraErrores(r.cuerpo.problemas || [r.cuerpo.error || 'Error al guardar.']);
                     estado(''); $('fi-guardar').disabled = false; return;
                 }
-                reemplaza(r.cuerpo.ficha, true); marcaDesfasada(id, r.cuerpo.desfasada);
+                revisiones[id] = r.cuerpo.revision; reemplaza(r.cuerpo.ficha, true); marcaDesfasada(id, r.cuerpo.desfasada);
                 abre(id, true); filtra();
                 estado('Guardada. Ya vale para generar sesiones.');
             }).catch(function () { estado('No se pudo guardar: sin conexión con el servidor.'); $('fi-guardar').disabled = false; });
@@ -376,20 +377,28 @@
         if (!actual) return;
         if (!confirmaRestaurar) { confirmaRestaurar = true; $('fi-restaurar').textContent = 'Pulsa otra vez para confirmar'; return; }
         var id = actual.id;
-        api(URL_FICHA.replace('__ID__', id), { method: 'DELETE' }).then(function (r) {
+        var url = URL_FICHA.replace('__ID__', id);
+        if (revisiones[id]) url += '?revision=' + encodeURIComponent(revisiones[id]);
+        api(url, { method: 'DELETE' }).then(function (r) {
             if (!r.ok) { muestraErrores([r.cuerpo.error || 'No se pudo restaurar.']); return; }
-            reemplaza(r.cuerpo.ficha, false); marcaDesfasada(id, r.cuerpo.desfasada);
+            revisiones[id] = r.cuerpo.revision; reemplaza(r.cuerpo.ficha, false); marcaDesfasada(id, r.cuerpo.desfasada);
             abre(id, true); filtra(); estado('Ficha devuelta a la versión anterior.');
         }).catch(function () { estado('No se pudo restaurar: sin conexión con el servidor.'); });
     }
 
     // ── Buscar y reemplazar en toda la biblioteca ────────────────────────────
     var confirmaAplicar = false;
+    var revisionesPrevias = {};
     function reEstado(t) { $('re-estado').textContent = t || ''; }
     function reiniciaConfirmacion() { confirmaAplicar = false; $('re-aplicar').textContent = 'Aplicar a las marcadas'; }
     function cuerpoReemplazo(aplicar, ids) {
-        return { buscar: $('re-buscar').value, reemplazar: $('re-nuevo').value, ambito: $('re-ambito').value,
+        var cuerpo = { buscar: $('re-buscar').value, reemplazar: $('re-nuevo').value, ambito: $('re-ambito').value,
             palabra: $('re-palabra').checked, mayusculas: $('re-mayus').checked, aplicar: !!aplicar, ids: ids || null };
+        if (aplicar) {
+            cuerpo.revisiones = {};
+            ids.forEach(function (id) { cuerpo.revisiones[id] = revisionesPrevias[id]; });
+        }
+        return cuerpo;
     }
     function mensajeError(r, porDefecto) {
         var d = r.cuerpo && r.cuerpo.detail;
@@ -399,6 +408,7 @@
         return Array.prototype.slice.call(document.querySelectorAll('#re-resultado input[data-id]:checked')).map(function (i) { return i.getAttribute('data-id'); });
     }
     function pintaReemplazo(cuerpo) {
+        revisionesPrevias = {};
         var c = $('re-resultado'); c.textContent = ''; reiniciaConfirmacion();
         var lista = cuerpo.fichas || [];
         if (!lista.length) { c.hidden = true; reEstado('No hay coincidencias.'); $('re-aplicar').disabled = true; return; }
@@ -410,6 +420,7 @@
         });
         c.appendChild(todas);
         lista.forEach(function (f) {
+            revisionesPrevias[f.id] = f.revision;
             var det = el('div', 'fi-reemp-ficha'), lab = el('label'), caja = el('input');
             caja.type = 'checkbox'; caja.checked = true; caja.setAttribute('data-id', f.id);
             caja.addEventListener('change', reiniciaConfirmacion);
@@ -446,7 +457,7 @@
         reiniciaConfirmacion(); $('re-aplicar').disabled = true; reEstado('Aplicando…');
         api(URL_REEMPLAZAR, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpoReemplazo(true, ids)) })
             .then(function (r) {
-                if (!r.ok) { reEstado(mensajeError(r, 'No se pudo aplicar.')); $('re-aplicar').disabled = false; return; }
+                if (!r.ok) { reEstado(mensajeError(r, 'No se pudo aplicar.')); $('re-aplicar').disabled = r.status === 409; return; }
                 var om = r.cuerpo.omitidas || [], txt = 'Cambiadas ' + (r.cuerpo.guardadas || []).length + ' fichas.';
                 if (om.length) txt += ' No se han tocado por no quedar válidas: ' + om.map(function (o) { return o.id; }).join(', ') + '.';
                 $('re-resultado').textContent = ''; $('re-resultado').hidden = true;
@@ -456,7 +467,7 @@
     function recarga() {
         return api(URL_DATOS).then(function (r) {
             if (!r.ok) return;
-            fichas = r.cuerpo.fichas || []; modificadas = {}; desfasadas = {};
+            fichas = r.cuerpo.fichas || []; modificadas = {}; desfasadas = {}; revisiones = r.cuerpo.revisiones || {};
             (r.cuerpo.modificadas || []).forEach(function (id) { modificadas[id] = true; });
             (r.cuerpo.desfasadas || []).forEach(function (id) { desfasadas[id] = true; });
             filtra();
@@ -474,6 +485,7 @@
     api(URL_DATOS).then(function (r) {
         if (!r.ok) { $('fi-ul').textContent = r.cuerpo.error || 'No se pudieron cargar las fichas.'; return; }
         fichas = r.cuerpo.fichas || [];
+        revisiones = r.cuerpo.revisiones || {};
         (r.cuerpo.modificadas || []).forEach(function (id) { modificadas[id] = true; });
         (r.cuerpo.desfasadas || []).forEach(function (id) { desfasadas[id] = true; });
         rellenaFiltros(); filtra();

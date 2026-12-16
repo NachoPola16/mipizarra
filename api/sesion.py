@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 
 import requests
+from cliente_modelo import pedir_texto
 
 from bloques import (
     MARCA_PROPUESTO, bloque_calentamiento, bloque_curado, bloque_variante_curada, extraer_bloques,
@@ -24,6 +25,7 @@ from contexto import construir_contexto_teoria
 from ejercicios import (
     cargar_ejercicios, elegir_calentamiento as _elegir_calentamiento, elegir_fichas as _elegir_fichas,
     _raiz, _sin_acentos, espacio_pedido, limitar_por_jugadores, nivel_objetivo,
+    BALANCE, TECNICA, _centrada_en, pide_balance, temas_del_objetivo,
     quitar_conceptos_de_otra_edad, temas_sin_cubrir,
 )
 from lineas_rojas import (
@@ -81,7 +83,7 @@ def _eliminar_secciones_duplicadas(texto: str) -> str:
     resultado = []
     saltando = False
     for linea in lineas:
-        m = _re.match(r'Ejercicio\s+(\d+(?:\.\d+)?)\s*(?:\([^)]*\))?\s*:', linea.strip())
+        m = _re.match(r'Ejercicio\s+(\d+(?:\.\d+)?)\s*(?:\((?:variante de\s+\"[^\"\r\n]*\"|[^)\r\n]*)\))?\s*:', linea.strip())
         if m:
             num = m.group(1)
             if num in vistos:
@@ -201,7 +203,7 @@ def _limpiar_respuesta(texto: str) -> str:
     # ── 0b. Cortar razonamiento previo y encontrar el inicio real de la sesión ──
     # Busca el primer marcador estructural de la sesión (en cualquier orden)
     match_inicio = re.search(
-        r'(\*\*CALENTAMIENTO|\*\*PARTE PRINCIPAL|^Ejercicio\s+\d(?:\.\d+)?\s*(?:\([^)]*\))?\s*:)',
+        r'(\*\*CALENTAMIENTO|\*\*PARTE PRINCIPAL|^Ejercicio\s+\d(?:\.\d+)?\s*(?:\((?:variante de\s+\"[^\"\r\n]*\"|[^)\r\n]*)\))?\s*:)',
         texto, re.MULTILINE
     )
     if match_inicio:
@@ -262,8 +264,9 @@ def _pedir_texto_sesion(prompt: str, num_predict: int, num_ctx: int,
     """Devuelve (texto, done_reason). done_reason=='length' significa que Ollama
     agotó num_predict y cortó a mitad de frase — señal real de truncado, a
     diferencia de adivinar de antemano si el presupuesto alcanzará."""
-    response = requests.post(
+    return pedir_texto(
         f"{OLLAMA_URL}/api/generate",
+        permitir_vacio=bool(parar_en),
         json={
             "model":   MODEL_SESION,
             "prompt":  prompt,
@@ -294,9 +297,6 @@ def _pedir_texto_sesion(prompt: str, num_predict: int, num_ctx: int,
         },
         timeout=300,
     )
-    response.raise_for_status()
-    data = response.json()
-    return data["response"], data.get("done_reason")
 
 
 def _con_inicio(texto: str, inicio: str) -> str:
@@ -394,7 +394,17 @@ def _fundamentos_de_las_fichas(huecos: list[_Hueco], objetivo: str = "") -> str:
         return cuenta[tecnico] + (10 if any(p[:4] in raices for p in palabras if len(p) >= 4) else 0)
 
     ordenados = sorted(cuenta, key=lambda t: -peso(t))      # sorted es estable: a igual peso, el orden de las fichas
-    return (", ".join(ordenados[:5]) + ".") if ordenados else ""
+    temas = temas_del_objetivo(objetivo)
+    etiquetas = {
+        BALANCE: "balance defensivo al cambiar la posesión (volver, proteger el aro y localizar al rival)",
+        _raiz("coordinacion"): "coordinación",
+        "cambio de dirección": "cambios de dirección",
+        "entradas con ambas manos": "entradas por ambos lados con la mano correspondiente",
+    }
+    prioridades = [texto for tema, texto in etiquetas.items() if {tema} in temas
+                   and any(h.ficha and _centrada_en(h.ficha, {tema}) for h in huecos)]
+    resumen = list(dict.fromkeys(prioridades + ordenados))[:5]
+    return ", ".join(resumen) + "." if resumen else ""
 
 
 _ARRANQUE_FUNDAMENTOS = re.compile(r"^\s*en esta sesi[oó]n se trabaja[n]?[:,]?", re.IGNORECASE)
@@ -459,26 +469,44 @@ def _bloques_de_hueco(hueco: _Hueco, bloques: dict[str, str]) -> list[str]:
     return [reescribir_bloque(bloque, f"Ejercicio {n}: {nombre}", hueco.t1, propuesto=True)]
 
 
-def _ensamblar(huecos: list[_Hueco], bloques: dict[str, str],
-               t_calent: int, t_vuelta: int, t_descanso: int) -> tuple[str, list[int]]:
-    """Compone el texto final de la sesión y devuelve también qué huecos son propuestos."""
-    partes: list[str] = []
+@dataclass(frozen=True)
+class BloqueSesion:
+    bloque: str
+    tipo: str
+    minutos: int
+    texto: str
+    ficha_id: str | None = None
+    nombre: str = ""
+
+
+def _ensamblar(huecos: list[_Hueco], bloques: dict[str, str], t_calent: int,
+               t_vuelta: int, t_descanso: int, ficha_calent=None, t_cambios: int = 0) -> list[BloqueSesion]:
+    """Build the ordered session once. Markdown is a compatibility projection."""
+    partes = []
     if bloques.get("calentamiento"):
-        partes.append(f"**CALENTAMIENTO ({t_calent} min)**\n{bloques['calentamiento']}")
-    partes.append("**PARTE PRINCIPAL**")
-    propuestos = []
-    for hueco in huecos:
-        textos = _bloques_de_hueco(hueco, bloques)
-        partes.extend(textos)
-        if textos and hueco.ficha is None:
-            propuestos.append(hueco.numero)
-        if hueco.numero == (len(huecos) + 1) // 2:     # el descanso va hacia la mitad
-            partes.append(f"**DESCANSO ({t_descanso} min)**")
+        partes.append(BloqueSesion("calentamiento", "calentamiento", t_calent,
+                                   f"**CALENTAMIENTO ({t_calent} min)**\n{bloques['calentamiento']}",
+                                   (ficha_calent or {}).get("id")))
+    principal = "**PARTE PRINCIPAL**"
+    if t_cambios:
+        principal += f"\nReserva {t_cambios} min en total para cambiar de ejercicio y preparar el material."
+    partes.append(BloqueSesion("principal", "seccion", t_cambios, principal))
+    for h in huecos:
+        for i, texto in enumerate(_bloques_de_hueco(h, bloques)):
+            clave = f"{h.numero}.{i+1}" if h.partido else str(h.numero)
+            ficha = h.ficha or {}
+            partes.append(BloqueSesion(clave, "variante" if i else "ejercicio",
+                                       h.t2 if i else h.t1, texto, ficha.get("id"),
+                                       ficha.get("nombre") or nombre_de_cabecera(texto)))
+        if h.numero == (len(huecos) + 1) // 2:
+            partes.append(BloqueSesion("descanso", "descanso", t_descanso,
+                                       f"**DESCANSO ({t_descanso} min)**"))
     if t_vuelta and bloques.get("vuelta"):
-        partes.append(f"**VUELTA A LA CALMA ({t_vuelta} min)**\n{bloques['vuelta']}")
+        partes.append(BloqueSesion("vuelta_a_la_calma", "vuelta", t_vuelta,
+                                   f"**VUELTA A LA CALMA ({t_vuelta} min)**\n{bloques['vuelta']}"))
     if bloques.get("fundamentos"):
-        partes.append(f"**Fundamentos**: {bloques['fundamentos']}")
-    return "\n\n".join(partes), propuestos
+        partes.append(BloqueSesion("fundamentos", "fundamentos", 0, f"**Fundamentos**: {bloques['fundamentos']}"))
+    return partes
 
 
 def _montar_huecos(fichas: list, duraciones: list[int], edad: str) -> list[_Hueco]:
@@ -514,6 +542,13 @@ def _prompt_sesion(edad: str, duracion: int, objetivo: str, teoria_intro: str, p
     categoria_nombre = EDAD_A_CATEGORIA.get(edad, edad)
     grupo = (f"GRUPO: como máximo {max_jugadores} jugadores. Todo lo que redactes debe poder hacerse con {max_jugadores} "
              f"jugadores o menos, sin colas largas.\n\n") if max_jugadores else ""
+    if {"ataque contra zona"} in temas_del_objetivo(objetivo):
+        grupo += ("En el ejercicio propuesto se entrena al ataque. Explica qué espacios cubren los defensores "
+                  "de la zona solicitada y cómo decide el ataque entre poste alto e inversión. ")
+        if max_jugadores and max_jugadores < 10:
+            grupo += ("Trabaja solo un sector de la zona, sin exigir un 5c5. Indica cuántos atacan, "
+                      "cuántos defienden y cómo rotan. ")
+        grupo += "\n\n"
     return f"""Eres MiPizarra, asistente de entrenamiento de baloncesto.
 Rellena la plantilla de abajo con contenido concreto. No añadas texto fuera de la plantilla.
 Escribe SOLO los apartados que aparecen en la plantilla: los ejercicios con ficha del entrenador
@@ -613,27 +648,50 @@ def _avisos_de_propuestos(huecos: list[_Hueco], propuestos: list[int], bloques: 
     return avisos
 
 
-def generar_sesion(edad: str, duracion: int, objetivo: str, max_jugadores: int | None = None) -> dict:
+def _plan_automatico(biblioteca, edad, n, semilla):
+    """Prefer a complete age-appropriate session and make the choice replayable."""
+    opciones = ["Bote y pase", "Tiro cercano y rebote", "Pase y recepción", "Bote y finalización"]
+    if edad in CATEGORIAS_MINIBASKET:
+        opciones.extend(["Coordinación y cambios de dirección", "Bote y tiro cercano"])
+    else:
+        opciones.extend(["Defensa individual y rebote", "Pase y corte", "Contraataque y pase"])
+    random.Random(semilla).shuffle(opciones)
+    if n >= 6:
+        opciones.extend(["Bote, pase y defensa individual", "Bote, cambios de dirección y tiro cercano"])
+    mejor = None
+    for tema in opciones:
+        # Candidate selection annotates cards, so keep each attempt isolated.
+        azar = random.Random(semilla)
+        candidatas = [dict(f) for f in biblioteca]
+        calentamiento = _elegir_calentamiento(candidatas, edad, tema, azar=azar)
+        principales = [f for f in candidatas if f is not calentamiento]
+        fichas = _elegir_fichas(principales, edad, tema, n, azar=azar)
+        coste = (len(temas_sin_cubrir(fichas, tema)), fichas.count(None) + int(calentamiento is None))
+        if mejor is None or coste < mejor[0]:
+            mejor = coste, tema, fichas, calentamiento
+        if coste == (0, 0):
+            break
+    return mejor[1:]
+
+
+def generar_sesion(edad: str, duracion: int, objetivo: str, max_jugadores: int | None = None,
+                   semilla: int | None = None) -> dict:
     objetivo, quitados = quitar_conceptos_de_otra_edad(objetivo, edad)
     plan = plan_de_tiempos(duracion, edad)
     n = len(plan.duraciones)
     # azar: mismos parámetros, distinta elección de fichas entre los empates (misma calidad y arco)
     biblioteca = limitar_por_jugadores(cargar_ejercicios(), max_jugadores)
-    semilla = random.randrange(2 ** 32)
-    azar = random.Random(semilla)
-    logger.info(f"Selección de fichas con semilla {semilla}")      # para reproducir una sesión que salga mal
-    fichas = _elegir_fichas(biblioteca, edad, objetivo, n, azar=azar)
-    ctx_teoria = construir_contexto_teoria(objetivo, edad)
-
-    # Sin truncado global aquí: construir_contexto_teoria ya aplica presupuesto por
-    # colección, así que lo que devuelve ya está acotado a un tamaño razonable.
-    teoria_intro = f"CONTEXTO METODOLÓGICO:\n{ctx_teoria}\n\n" if ctx_teoria else ""
-
+    if semilla is None:
+        semilla = random.randrange(2 ** 32)
+    logger.info("Selección de fichas con semilla %s", semilla)
     t_calent, t_vuelta, t_descanso = plan.t_calentamiento, plan.t_vuelta, plan.t_descanso
-    # Calentamiento: una ficha curada de la biblioteca si hay una para la edad (el 4B inventaba juegos
-    # poco adecuados y repetía material); si no, lo redacta el modelo como siempre.
-    ficha_calent = (_elegir_calentamiento(biblioteca, edad, objetivo, {f.get("id") for f in fichas if f}, azar)
-                    if t_calent else None)
+    if not objetivo.strip():
+        objetivo, fichas, ficha_calent = _plan_automatico(biblioteca, edad, n, semilla)
+    else:
+        azar = random.Random(semilla)
+        fichas = _elegir_fichas(biblioteca, edad, objetivo, n, azar=azar)
+        ficha_calent = (_elegir_calentamiento(biblioteca, edad, objetivo, {f.get("id") for f in fichas if f}, azar)
+                        if t_calent else None)
 
     huecos = _montar_huecos(fichas, plan.duraciones, edad)
 
@@ -641,6 +699,10 @@ def generar_sesion(edad: str, duracion: int, objetivo: str, max_jugadores: int |
     # garantía (la verbosidad varía de una generación a otra); si se trunca de verdad,
     # _texto_del_modelo reintenta con más en vez de confiar en una estimación fija.
     n_propuestos = sum(1 for h in huecos if h.ficha is None)
+    reserva = _fundamentos_de_las_fichas(huecos, objetivo)
+    redactar = bool(n_propuestos or (t_calent and not ficha_calent) or t_vuelta or not reserva)
+    ctx_teoria = construir_contexto_teoria(objetivo, edad) if redactar else ""
+    teoria_intro = f"CONTEXTO METODOLÓGICO:\n{ctx_teoria}\n\n" if ctx_teoria else ""
     num_predict_sesion = 1200 + 800 * n_propuestos
     num_ctx_sesion     = 9000 + 800 * max(0, n - 3)
 
@@ -658,51 +720,68 @@ def generar_sesion(edad: str, duracion: int, objetivo: str, max_jugadores: int |
                               lineas_ejercicios, plantilla, correccion, max_jugadores)
 
     avisos: list[str] = []      # fuera del try: si la generación falla, los ya acumulados no se pierden
+    cobertura = {}
+    if pide_balance(objetivo):
+        for tema in (TECNICA, BALANCE):
+            if {tema} in temas_del_objetivo(objetivo):
+                cobertura[tema] = sum(t for f, t in zip(fichas, plan.duraciones)
+                                      if f and _centrada_en(f, {tema}))
+        objetivo_min = max(1, n // 2) if len(temas_del_objetivo(objetivo)) > 1 else n
+        if 0 < sum(bool(f and _centrada_en(f, {BALANCE})) for f in fichas) < objetivo_min:
+            avisos.append(f"Cobertura parcial de balance defensivo. Solo hay {cobertura[BALANCE]} min "
+                          "en fichas compatibles con este grupo y espacio.")
     pedidos_de_linea_roja = {_raiz(p) for t in terminos_pedidos(objetivo, edad) for p in re.findall(r"\w+", _sin_acentos(t))}
     for tema in temas_sin_cubrir(fichas, objetivo):
         if tema & pedidos_de_linea_roja or any(r.startswith("bloq") for r in tema):
             continue        # ya lo avisa el aviso de línea roja pedida
-        avisos.append(f"La biblioteca no tiene ejercicios centrados en «{' / '.join(sorted(tema))}» para {edad}: "
+        avisos.append(f"La selección no tiene ejercicios centrados en «{' / '.join(sorted(tema))}» para {edad}: "
                       f"revisa que la sesión trabaje lo que pedías")
     if quitados:
         avisos.append(f"«{', '.join(quitados)}» no se trabaja en {edad}: la sesión se ha centrado en «{objetivo}»")
     try:
-        bloques, malas = _redactar_piezas(armar_prompt, inicio_respuesta, huecos, inicios, claves_modelo,
-                                          edad, permitidos, num_predict_sesion, num_ctx_sesion, objetivo)
+        bloques, malas = {}, {}
+        if redactar:
+            bloques, malas = _redactar_piezas(armar_prompt, inicio_respuesta, huecos, inicios, claves_modelo,
+                                              edad, permitidos, num_predict_sesion, num_ctx_sesion, objetivo)
         for clave, encontradas in malas.items():
             bloques.pop(clave, None)
             avisos.append(f"{_nombre_de_pieza(clave)} omitido por incumplir las líneas rojas de {edad}: "
                           f"{', '.join(encontradas)}")
-        if avisos:
-            logger.warning("Piezas omitidas tras el reintento: " + " | ".join(avisos))
+        if malas:
+            logger.warning("Piezas omitidas tras el reintento: %d", len(malas))
 
         # Los fundamentos los componen las fichas, no el modelo: solo lo que de verdad se desarrolla en los ejercicios
-        reserva = _fundamentos_de_las_fichas(huecos, objetivo)
         if reserva:
             bloques["fundamentos"] = f"En esta sesión se trabajan {reserva}"
+        if (re.search(r"\b(?:principiantes?|novat[oa]s?)\b", _sin_acentos(objetivo))
+                and re.search(r"\btiro(?:s)? tras recepcion\b", _sin_acentos(objetivo))):
+            bloques["fundamentos"] = (
+                "Para quienes empiezan, acorta la distancia al aro y ofrece un pase de pecho sin oposición. "
+                "Primero recibe en equilibrio y tira. Añade movimiento cuando controle los apoyos. "
+                + bloques.get("fundamentos", ""))
 
         if ficha_calent is not None:
             bloques["calentamiento"] = bloque_calentamiento(ficha_calent)
-        texto, propuestos = _ensamblar(huecos, bloques, t_calent, t_vuelta, t_descanso)
+        partes = _ensamblar(huecos, bloques, t_calent, t_vuelta, t_descanso, ficha_calent, plan.t_cambios)
+        texto = "\n\n".join(p.texto for p in partes)
+        propuestos = [h.numero for h in huecos if h.ficha is None and f"ej:{h.numero}" in bloques]
         avisos[:0] = _avisos_de_pedido(permitidos, texto, edad)
         avisos.extend(_avisos_de_propuestos(huecos, propuestos, bloques))
         for h in huecos:
             ya_avisado = any(a.startswith(f"Ejercicio {h.numero}") for a in avisos)
             if h.ficha is None and h.numero not in propuestos and not ya_avisado:
                 avisos.append(f"Ejercicio {h.numero} no se pudo generar (sin ficha adecuada y sin propuesta del modelo)")
-    except Exception as e:
-        logger.error(f"Error generando sesión: {e}")
-        return {
-            "texto": f"**Error generando sesión**: {str(e)}",
-            "ejercicios_usados": [f for f in fichas if f],
-            "calentamiento_ficha": ficha_calent,
-            "teoria_usada": bool(ctx_teoria),
-            "propuestos": [],
-            "avisos": avisos,
-        }
+    except Exception as exc:
+        exc.avisos = avisos
+        raise
 
     return {
         "texto":             texto,
+        "objetivo":          objetivo,
+        "bloques": partes,
+        "semilla": semilla,
+        "redaccion_modelo": redactar,
+        "cobertura_min": cobertura,
         "ejercicios_usados": [f for f in fichas if f],
         "calentamiento_ficha": ficha_calent,
         "teoria_usada":      bool(ctx_teoria),

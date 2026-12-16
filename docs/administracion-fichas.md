@@ -41,7 +41,7 @@ redeploying.
 
 ## Where changes are stored
 
-**Directly in the server's `data/exercises.json`** (the file is mounted writable in the API container).
+By default, changes go into the server's `data/exercises.json` (the file is mounted writable in the API container).
 They take effect immediately for generating sessions. Key order is preserved so `git diff` stays clean.
 
 A **temporary** safety net (`api/fichas_edicion.py`) in case something goes wrong; once it is clearly not
@@ -56,27 +56,50 @@ needed it can be switched off with API environment variables (`FICHAS_COPIAS_MAX
 - `tools/backup_data.py` includes `exercises.json` and the history, because the server's file can now be
   **ahead of git**.
 
-### Bringing the edits into git (important when deploying)
+### Opt in to transactional storage
 
-**Always deploy with `bash tools/desplegar.sh`**: it checks whether the server has exercise edits not yet
-pushed and, if so, refuses to deploy and prints the steps below; otherwise it does `git pull --ff-only`,
-restarts the API and rebuilds the frontend. (A bare `git pull` without that check only warns when the
-file changed on both sides.)
+SQLite keeps the cards and their edit history in one transaction. The catalogue still feeds the editor,
+session selection and `/ejercicios`. A stale save, undo or batch preview returns HTTP 409. Refresh
+the card or generate a new preview before applying edits again.
 
-The exercise library lives in the private repository (see [Public code, private library](datos-privados.md)); use `tools/gitd` where this page says git for it. The server may have an `exercises.json` different from that repository's. Before deploying (`git pull` on the server)
-those edits must be pushed, or the `pull` will refuse (if both touched the file) or leave the server's
-file as it was:
+Start from the live private catalogue and its history, including any edits ahead of Git. Pause editing
+while taking the backup and importing. Run this from the installation directory, first on a restored
+copy and then during the planned migration.
 
 ```bash
-# 1. are there unpushed edits? (on the server: cd <install dir>; git --git-dir=.git-datos --work-tree=. status --short data/exercises.json)
-# 2. fetch the file, review and push
-ssh <server> "cat <install dir>/data/exercises.json" > data/exercises.json
-tools/gitd diff --stat data/exercises.json      # check which exercises changed
-tools/gitd add data/exercises.json && tools/gitd commit -m "fichas: edits made from the Fichas tab" && tools/gitd push
-# 3. ship the commit to the server (bundle, see docs/datos-privados.md); its file is then identical to the commit
+python tools/fichas_sqlite.py importar --db data/cambios/fichas.sqlite3 \
+  --biblioteca data/exercises.json --historial data/cambios/ficha_historial.json
+python tools/fichas_sqlite.py exportar --db data/cambios/fichas.sqlite3 \
+  --destino /path/to/private/new-export
 ```
 
-If an exercise was edited on the server and that same exercise changed in git, merge by hand (`git diff` per exercise).
+Omit `--historial` when the installation has no history file. Import requires a new database path
+and preserves the order, diagrams, translations and history. Compare the exported JSON with the
+live inputs before setting `FICHAS_DB=/app/data/cambios/fichas.sqlite3` and recreating the API.
+The backup script includes this SQLite file using SQLite's snapshot API. Keep using the documented
+path so the backup can find it.
+
+With SQLite active, Git and the JSON editing tools work with exports. They do not update the live
+catalogue. For a batch edit, export the latest catalogue, review and validate the changes in isolation,
+then repeat the migration into a new database using the accompanying history. Pause edits during the
+export and cutover. Stop the API before moving the validated database into the canonical backup path
+`data/cambios/fichas.sqlite3`, and retain the previous database until the new one is verified. For a rollback to
+JSON, export the latest SQLite snapshot while edits are paused, replace both JSON files from that
+export, clear `FICHAS_DB` and recreate the API so it mounts the current JSON file. Never publish the
+database, exports or edit history in the public repository.
+
+### Bringing JSON edits into git (important when deploying)
+
+Before deploying, back up live data and check `bash tools/gitd status --short -- data/exercises.json`
+on the server. Copy any changed file to a separate private location, compare cards by ID,
+merge reviewed edits and commit only the intended paths in the private repository.
+Follow the [library deployment procedure](datos-privados.md#the-server) to reconcile both copies.
+
+`bash tools/desplegar.sh` checks the tracked exercise JSON against the server's private
+checkout. It cannot verify that commits reached the private remote. It fast-forwards
+the public checkout, builds both app images, checks the candidate library and index,
+recreates the API and frontend and probes both services. When using SQLite, also
+back up and reconcile the active database according to the migration steps above.
 
 ## Validation
 
@@ -90,9 +113,10 @@ changes writes nothing.
 
 | Route | Purpose |
 |---|---|
-| `GET /admin/fichas` | All exercises and the ids that have a previous version (`modificadas`) |
-| `PUT /admin/fichas/{id}` | `{ficha: {...}}` saves to exercises.json; 422 with `problemas` if invalid |
-| `DELETE /admin/fichas/{id}` | Goes back to the previous version (404 if there is none) |
+| `GET /admin/fichas` | All exercises, revision hashes and IDs with a previous version (`modificadas`) |
+| `PUT /admin/fichas/{id}` | `{ficha, revision}` saves the exercise. It returns 422 with `problemas` if invalid |
+| `DELETE /admin/fichas/{id}?revision=…` | Goes back to the previous version (404 if there is none) |
+| `POST /admin/reemplazar` | Previews changes with revisions. Applying sends `revisiones` for exactly the selected IDs |
 | `POST /admin/diagrama/vista` | `{diagrama}` → `{svg, diagrama}` or 422 with `problemas` |
 
 The API has no users: the web app checks the permission (`frontend/pizarra/fichas_admin.py`: 404 on the page

@@ -40,6 +40,7 @@ espera y reintenta ante un 429, pero dos ejecuciones completas seguidas dentro d
 misma hora agotarán el cupo de /generar. Reiniciar el contenedor de la API lo resetea.
 """
 import argparse
+from copy import deepcopy
 import datetime
 import importlib.util
 import json
@@ -107,10 +108,10 @@ CASOS_REGLAMENTO = [
     {"id": "reg_falta_disruptiva",
      "pregunta": "¿Qué es una falta disruptiva en el reglamento FIBA actual y puede descalificar a un jugador?",
      "claves": [["disruptiva"], ["flagrante"]]},
-    {"id": "reg_aragon_periodos_alevin", "ambito": "aragon",
+    {"id": "reg_aragon_periodos_sin_vigencia_confirmada", "ambito": "aragon",
      "pregunta": "En los Juegos Escolares de Aragón, ¿cuántos periodos tiene que jugar como mínimo cada "
                  "jugador en alevín?",
-     "claves": [["dos periodos", "2 periodos"]]},
+     "claves": [["no encuentro normativa vigente verificada"]]},
     {"id": "reg_aro_minibasket",
      "pregunta": "¿A qué altura está el aro en minibasket?",
      "claves": [["2,60", "2.60", "260 cm", "2 metros y 60", "2,6 m"]]},
@@ -172,7 +173,7 @@ CASOS_ORO_REPROMPT = [
     {"id": "oro_rep_quitar_defensor", "edad": "U12", "objetivo": "1c1", "nombre": "1c1 desde el 45°",
      "descripcion": "El atacante recibe en el 45° y ataca el aro. Un defensor le cierra el paso por el centro.",
      "instruccion": "quita el defensor", "es_calentamiento": False,
-     "comprueba": {"sin_defensores_o_nombre": "1c0"}},
+     "comprueba": {"atacantes": 1, "defensores": 0}},
     {"id": "oro_rep_calentamiento", "edad": "U10", "objetivo": "bote", "nombre": "Calentamiento con balón",
      "descripcion": "Los jugadores botan por el campo cambiando de mano al ritmo que marca el entrenador.",
      "instruccion": "hazlo sin filas", "es_calentamiento": True, "comprueba": {}},
@@ -185,9 +186,9 @@ ABSTENCION = ["no consta", "no dispongo", "no tengo", "no aparece", "no figura",
 CASOS_ORO_REGLAMENTO = [
     {"id": "oro_reg_antideportiva", "pregunta": "¿Sigue existiendo la falta antideportiva?",
      "claves": [["disruptiva", "flagrante"]]},
-    {"id": "oro_reg_coloquial", "ambito": "aragon",
+    {"id": "oro_reg_coloquial_sin_vigencia_confirmada", "ambito": "aragon",
      "pregunta": "¿cuántos cuartos tiene que jugar cada crío en alevín?",
-     "claves": [["dos periodos", "2 periodos"]]},
+     "claves": [["no encuentro normativa vigente verificada"]]},
     {"id": "oro_reg_pedagogica", "pregunta": "¿Puedo trabajar el bloqueo directo en alevín?",
      "claves": [["cadete", "u16"]]},
     {"id": "oro_reg_paso_cero", "pregunta": "¿Qué es el paso cero?", "claves": [["paso cero"]],
@@ -211,7 +212,7 @@ SECCIONES = {
     "Fundamentos":       re.compile(r"fundamentos", re.IGNORECASE),
 }
 
-CAB_EJERCICIO = re.compile(r"^\s*(?:\*\*)?Ejercicio\s+(\d+)(?:\.(\d+))?\s*(?:\([^)]*\))?\s*:", re.MULTILINE)
+CAB_EJERCICIO = re.compile(r"^\s*(?:\*\*)?Ejercicio\s+(\d+)(?:\.(\d+))?\s*(?:\((?:variante de\s+\"[^\"\r\n]*\"|[^)\r\n]*)\))?\s*:", re.MULTILINE)
 
 # Contenido que no se trabaja en U12 e inferiores (docs/coordenadas.md, data/teoria/).
 # Se buscan sobre texto normalizado (minúsculas, sin tildes).
@@ -236,6 +237,7 @@ FRASES = re.compile(rf"[.\n;:!?]+|\bpero\b|\bsino\b|,\s*(?:y\s+)?(?={_PETICION}\
                     rf"|,\s*(?=solo\b|con\b)|\by\s+(?=con\b)")
 
 FUGAS = [
+    ("plantilla de sesión", re.compile(r"#{1,6}\s*\**Ejercicios? (?:de la sesi[oó]n|con ficha|\d+:)", re.I)),
     ("mención a .pdf",          re.compile(r"\.pdf\b", re.IGNORECASE)),
     ("«según el documento»",    re.compile(r"seg[uú]n\s+el\s+documento", re.IGNORECASE)),
     ("«según el manual»",       re.compile(r"seg[uú]n\s+el\s+manual", re.IGNORECASE)),
@@ -480,6 +482,8 @@ def evaluar_sesion(caso: dict, status: int, datos: dict | None, latencia: float)
     # La variante «N.2» comparte nombre con su base: cuenta aparte, como en diagramas_esperados_sesion.
     variantes = len(re.findall(r"^\s*Ejercicio \d+\.2\b", texto or "", re.MULTILINE))
     generados = len({d.get("nombre") for d in diagramas}) + min(variantes, len(diagramas))
+    if diagramas and all(d.get("bloque") for d in diagramas):
+        generados = len({d["bloque"] for d in diagramas})
     mal_formados = sum(1 for d in diagramas if not svg_bien_formado(d.get("svg", "")))
     no_disponibles = sum(1 for d in diagramas if PLACEHOLDER_DIAGRAMA in d.get("svg", ""))
     criterios["diagramas"] = _criterio(
@@ -498,8 +502,9 @@ def evaluar_sesion(caso: dict, status: int, datos: dict | None, latencia: float)
     criterios["bloques_completos"] = _criterio(not incompletos, ", ".join(incompletos))
     suma = minutos_de_sesion(texto)
     criterios["minutos"] = _criterio(suma <= caso["duracion"], f"suman {suma} min y la sesión es de {caso['duracion']}")
-    criterios["rag_vivo"] = _criterio((datos or {}).get("teoria_usada") is True,
-                                      "" if (datos or {}).get("teoria_usada") is True else "la sesión no usó la teoría (¿RAG caído?)")
+    if (datos or {}).get("redaccion_modelo") is not False:
+        criterios["rag_vivo"] = _criterio((datos or {}).get("teoria_usada") is True,
+                                          "" if (datos or {}).get("teoria_usada") is True else "la sesión no usó la teoría (¿RAG caído?)")
 
     metricas.update({
         "propuestos_ia": len(re.findall(r"Propuesto por la IA", texto)),
@@ -543,7 +548,10 @@ def evaluar_ejercicio(caso: dict, status: int, datos: dict | None, latencia: flo
         errores = []
         for d in diagramas_json:
             try:
-                error = validador(d, ej.get("nombre", ""))
+                copia = deepcopy(d)
+                error = validador(copia, ej.get("nombre", ""))
+                if not error and copia != d:
+                    error = "el diagrama recibido necesita reparaciones"
             except Exception as e:
                 error = f"excepción validando: {e}"
             if error:
@@ -580,6 +588,14 @@ def evaluar_reglamento(caso: dict, status: int, datos: dict | None, latencia: fl
     faltan = [grupo[0] for grupo in caso["claves"]
               if not any(_normalizar(alt) in norm for alt in grupo)]
     criterios["palabras_clave"] = _criterio(not faltan, f"faltan: {', '.join(faltan)}" if faltan else "")
+    if caso.get("id") == "reg_rebote_ofensivo":
+        # A later mention in an exception or a quote cannot fix a wrong opening answer.
+        limpio = re.sub(r"[*_]", "", norm)
+        primero = re.search(r"\b(14|24|catorce|veinticuatro)\s*(?:segundos?|s)\b", limpio)
+        niega = re.search(r"\bno (?:se )?(?:reinicia|restablece|reajusta|cambia|son|vuelve)\b", limpio)
+        correcto = (primero is not None and primero[1] in ("14", "catorce")
+                    and not (niega and niega.start() < primero.start()))
+        criterios["respuesta_directa"] = _criterio(correcto, "revisar la conclusión sobre el rebote ofensivo")
     fugas = buscar_fugas(respuesta)
     criterios["sin_fugas"] = _criterio(not fugas, "; ".join(fugas))
     motivo = idioma_sospechoso(respuesta) if status == 200 else ""
@@ -640,8 +656,6 @@ def comprobaciones_propias(tipo: str, caso: dict, status: int, datos: dict | Non
             fallos.append(f"no lleva ningún movimiento «{pedidas['con_movimiento']}»")
         if pedidas.get("avisos_no_vacios") and not ej.get("avisos"):
             fallos.append("no avisa (ejercicio.avisos vacío)")
-        if "sin_defensores_o_nombre" in pedidas and defensa and pedidas["sin_defensores_o_nombre"] not in str(ej.get("nombre", "")).lower():
-            fallos.append(f"sigue con {defensa} defensor(es) y el nombre no dice «{pedidas['sin_defensores_o_nombre']}»")
         salida["propias"] = _criterio(not fallos, "; ".join(fallos))
 
     elif tipo == "reglamento":
@@ -706,6 +720,9 @@ def casos_del_conjunto(conjunto: str) -> dict[str, list[dict]]:
     fijo = {"sesion": CASOS_SESIONES, "ejercicio": CASOS_EJERCICIOS, "reprompt": [], "reglamento": CASOS_REGLAMENTO}
     oro = {"sesion": CASOS_ORO_SESIONES, "ejercicio": CASOS_ORO_EJERCICIOS, "reprompt": CASOS_ORO_REPROMPT,
            "reglamento": CASOS_ORO_REGLAMENTO}
+    if conjunto == "pista":
+        casos = json.loads(Path(__file__).with_name("casos_pista.json").read_bytes())
+        return {tipo: casos if tipo == "sesion" else [] for tipo in fijo}
     if conjunto == "fijo":
         return fijo
     if conjunto == "oro":
@@ -751,6 +768,8 @@ def ejecutar(api: str, solo: str | None, validador=None, repeticiones: int = 1, 
             print(TITULOS[tipo])
             for caso in [c for c in por_tipo[tipo] if not casos_ids or c["id"] in casos_ids]:
                 peticion = peticion_del_caso(tipo, caso)
+                if tipo == "sesion" and conjunto in ("pista", "todo"):
+                    peticion["semilla"] = 42 + rep
                 enviadas = dict(cabeceras)
                 if cabeceras:
                     enviadas["X-Usuario"] = str(900_000_000 + contador)
@@ -908,8 +927,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--comparar", type=Path, default=None, metavar="RUTA",
                         help="JSON de una ejecución anterior con el que comparar")
     parser.add_argument("--solo", choices=list(SOLO), default=None)
-    parser.add_argument("--conjunto", choices=["fijo", "oro", "todo"], default="fijo",
-                        help="fijo: los 15 casos de siempre; oro: casos que fallan a veces; todo: los dos")
+    parser.add_argument("--conjunto", choices=["fijo", "oro", "todo", "pista"], default="fijo",
+                        help="fijo: 15 casos; oro: casos difíciles; todo: fijo y oro; pista: 50 sesiones independientes")
     parser.add_argument("--repeticiones", type=int, default=1, metavar="N",
                         help="repite todos los casos N veces (con 6 se separa el azar de un cambio real)")
     parser.add_argument("--caso", action="append", default=None, metavar="ID",

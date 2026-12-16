@@ -1,19 +1,19 @@
 import json
 import re
-import os
-import tempfile
 import logging
+from collections import defaultdict
+from io import BytesIO
 from pathlib import Path
 
 import requests
 from django.conf import settings
-from django.core.cache import cache
+from .limites import consumir
 from django.http import JsonResponse, HttpResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from .entrada_pdf import limpiar_entrada_pdf
+from .entrada_pdf import dimensiones_png, limpiar_entrada_pdf, opciones_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -189,15 +189,8 @@ PDF_MAX, PDF_VENTANA_S = 20, 600       # PDF por cuenta cada 10 minutos (la gene
 
 def _pdf_sobre_el_limite(request):
     """Cuenta el PDF de este usuario. Devuelve los segundos de espera si ya agotó el cupo, o 0 si puede seguir."""
-    clave = 'pdf:' + (request.user.get_username() if request.user.is_authenticated else 'anon')[:64]
-    # add() fija la ventana solo la primera vez: el cupo se renueva a los 10 min del primer PDF, no se alarga con cada uno
-    cache.add(clave, 0, PDF_VENTANA_S)
-    try:
-        usados = cache.incr(clave)
-    except ValueError:                  # la clave caducó entre add() e incr()
-        cache.set(clave, 1, PDF_VENTANA_S)
-        usados = 1
-    return PDF_VENTANA_S if usados > PDF_MAX else 0
+    clave = 'pdf:' + (str(request.user.pk) if request.user.is_authenticated else 'anon')
+    return 0 if consumir({clave: PDF_MAX}, PDF_VENTANA_S) else PDF_VENTANA_S
 
 
 @require_POST
@@ -211,15 +204,17 @@ def descargar_pdf(request):
     try:
         data = json.loads(request.body)
         sesion_texto, edad, objetivo, duracion, diagramas = limpiar_entrada_pdf(data)
+        formato, avisos = opciones_pdf(data)
     except (ValueError, UnicodeDecodeError) as e:      # JSON inválido o campos fuera de lo permitido
         logger.warning('Entrada de PDF rechazada: %s', e)
         return JsonResponse({'error': 'Los datos de la sesión no son válidos.'}, status=400)
     try:
-        pdf_bytes = _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas)
+        pdf_bytes = _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas, formato=formato, avisos=avisos)
 
         edad_fn = re.sub(r'[^\w]', '_', edad.lower())[:20]
         obj_fn = re.sub(r'[^\w]', '_', objetivo)[:30]
-        filename = f"sesion_{edad_fn}_{obj_fn}.pdf"
+        sufijo = '_pista' if formato == 'pista' else ''
+        filename = f"sesion_{edad_fn}_{obj_fn}{sufijo}.pdf"
 
         response = HttpResponse(pdf_bytes, content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
@@ -239,6 +234,14 @@ _ETIQUETA_CAMPO = re.compile(
     r'|([A-ZÁÉÍÓÚÑ]{4,}(?: [A-ZÁÉÍÓÚÑ]{2,})*))\s*:\s*(.*)$'
 )
 _FUENTES_PDF = Path(__file__).resolve().parent / 'static' / 'pizarra' / 'fonts' / 'pdf'
+_CABECERA_EJERCICIO = re.compile(r'^(Ejercicio\s+(\d+(?:\.\d+)?))\s*(?:\((variante de\s+"[^"]*"|.*?)\))?\s*:\s*(.*)$', re.I)
+_SECCION_PDF = re.compile(
+    r'^(CALENTAMIENTO|PARTE PRINCIPAL|DESCANSO|VUELTA A LA CALMA)(?:\s*\([^)]*\))?$', re.I
+)
+_SECCIONES_CON_DIAGRAMA = {
+    'CALENTAMIENTO': 'calentamiento',
+    'VUELTA A LA CALMA': 'vuelta_a_la_calma',
+}
 
 
 def _limpiar_texto_pdf(txt):
@@ -279,7 +282,7 @@ def _campos_de_bloque(lineas):
 
 
 def _parsear_sesion_para_pdf(texto):
-    """Texto de la sesión → lista de bloques: {'tipo': 'seccion'|'ejercicio'|'calentamiento'|'texto', ...}."""
+    """Split session Markdown into blocks with the same exercise keys used by the diagram response."""
     bloques, actual = [], None
 
     def cerrar():
@@ -290,43 +293,90 @@ def _parsear_sesion_para_pdf(texto):
 
     for crudo in texto.split('\n'):
         linea = crudo.strip()
-        if not linea:
+        limpia = _limpiar_texto_pdf(linea)
+        if not limpia or limpia == '---':
             continue
-        m = re.match(r'^\*\*(.+?)\*\*\s*:\s*(.+)$', linea)             # «**Fundamentos**: texto»
+        m = _CABECERA_EJERCICIO.fullmatch(limpia)
         if m:
             cerrar()
-            bloques.append({'tipo': 'seccion', 'titulo': m.group(1).strip()})
-            bloques.append({'tipo': 'texto', 'texto': _limpiar_texto_pdf(m.group(2))})
+            rotulo, clave, inciso, titulo = m.groups()
+            variante = re.search(r'variante de\s+"([^"]+)"', inciso or '', re.I)
+            nombre_diagrama = variante.group(1) if variante else titulo
+            actual = {
+                'tipo': 'ejercicio', 'clave': clave, 'titulo': titulo or nombre_diagrama or inciso or rotulo,
+                'rotulo': rotulo, 'nombre_diagrama': nombre_diagrama, 'lineas': [],
+            }
             continue
-        m = re.match(r'^\*\*(.+?)\*\*$', linea)                         # «**CALENTAMIENTO (10 min)**»
+        m = _SECCION_PDF.fullmatch(limpia)
         if m:
             cerrar()
-            titulo = m.group(1).strip()
-            bloques.append({'tipo': 'seccion', 'titulo': titulo})
-            if 'CALENTAMIENTO' in titulo.upper():
-                actual = {'tipo': 'calentamiento', 'lineas': []}
+            bloques.append({'tipo': 'seccion', 'titulo': limpia})
+            clave = _SECCIONES_CON_DIAGRAMA.get(m.group(1).upper())
+            if clave:
+                actual = {'tipo': 'actividad', 'clave': clave, 'lineas': []}
             continue
-        if re.match(r'^Ejercicio \d+', _limpiar_texto_pdf(linea)):
+        m = re.fullmatch(r'Fundamentos\s*(?::\s*(.*))?', limpia, re.I)
+        if m:
             cerrar()
-            actual = {'tipo': 'ejercicio', 'titulo': _limpiar_texto_pdf(linea), 'lineas': []}
+            bloques.append({'tipo': 'seccion', 'titulo': 'Fundamentos'})
+            if m.group(1):
+                bloques.append({'tipo': 'texto', 'texto': m.group(1)})
             continue
         if actual is not None:
             actual['lineas'].append(linea)
         else:
-            bloques.append({'tipo': 'texto', 'texto': _limpiar_texto_pdf(linea)})
+            bloques.append({'tipo': 'texto', 'texto': limpia})
     cerrar()
     return bloques
 
 
-def _svg_a_png(svg, ancho_px=900):
+def _diagramas_por_bloque(bloques, diagramas):
+    """Prefer explicit block keys and resolve legacy responses by exercise name."""
+    asignados = defaultdict(list)
+    legados = defaultdict(list)
+    for diagrama in diagramas:
+        clave = diagrama.get('bloque')
+        identificador = diagrama.get('id', '')
+        if clave:
+            asignados[clave].append(diagrama)
+        elif identificador in _SECCIONES_CON_DIAGRAMA.values():
+            asignados[identificador].append(diagrama)
+        else:
+            nombre = _nombre_diagrama(diagrama.get('nombre', ''))
+            if nombre:
+                grupos = legados[nombre]
+                if not grupos or identificador != grupos[-1][0].get('id', ''):
+                    grupos.append([])
+                grupos[-1].append(diagrama)
+
+    por_nombre = defaultdict(list)
+    for bloque in bloques:
+        if bloque['tipo'] == 'ejercicio' and bloque['clave'] not in asignados:
+            por_nombre[_nombre_diagrama(bloque['nombre_diagrama'])].append(bloque['clave'])
+    for nombre, claves in por_nombre.items():
+        grupos = legados.get(nombre, [])
+        # A missing legacy diagram cannot be assigned safely when the name is shared.
+        if len(claves) == len(grupos):
+            asignados.update(zip(claves, grupos))
+    return {
+        clave: [d for d in grupo if d.get('svg') and 'data-placeholder' not in d['svg']]
+        for clave, grupo in asignados.items()
+    }
+
+
+def _nombre_diagrama(nombre):
+    return ' '.join(nombre.strip().strip('"').casefold().split())
+
+
+def _svg_a_png(svg, dimensiones):
     import cairosvg
-    with tempfile.NamedTemporaryFile(delete=False, suffix='.png') as tmp:
-        ruta = tmp.name
-    cairosvg.svg2png(bytestring=svg.encode('utf-8'), write_to=ruta, output_width=ancho_px)
-    return ruta
+
+    ancho, alto = dimensiones_png(*dimensiones)
+    png = cairosvg.svg2png(bytestring=svg.encode('utf-8'), output_width=ancho, output_height=alto)
+    return BytesIO(png), alto / ancho
 
 
-def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas):
+def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas, *, formato='completo', avisos=()):
     from fpdf import FPDF
 
     NARANJA = (232, 117, 44)
@@ -348,6 +398,9 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas):
     ANCHO_ETIQUETA_LAT = 24
     lateral = {}       # {'pagina', 'y_fin', 'x'} mientras una fila pueda ir junto al diagrama
     MARGEN_INFERIOR = 18
+    pista = formato == 'pista'
+    if pista:
+        ANCHO_LATERAL, ANCHO_LATERAL_APAISADO, ALTO_LATERAL = 39, 49, 61
 
     edad_txt = edad or 'General'
     duracion_txt = f'{duracion} min' if duracion else 'Flexible'
@@ -394,7 +447,8 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas):
     pdf.cell(pdf.get_string_width('Pizarra') + 1, 10, 'Pizarra', new_x='LMARGIN', new_y='NEXT')
     pdf.set_font('Inter', '', 8.5)
     pdf.set_text_color(*GRIS)
-    pdf.cell(0, 5, 'Sesión de entrenamiento de baloncesto', new_x='LMARGIN', new_y='NEXT')
+    subtitulo = 'Sesión de entrenamiento · Resumen para pista' if pista else 'Sesión de entrenamiento de baloncesto'
+    pdf.cell(0, 5, subtitulo, new_x='LMARGIN', new_y='NEXT')
     pdf.ln(4)
 
     y0 = pdf.get_y()
@@ -424,29 +478,6 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas):
     pdf.set_text_color(*TINTA)
     pdf.multi_cell(ANCHO - 8, 5, obj_txt, align='L')
     pdf.set_y(y0 + alto_caja + 7)
-
-    # ── Diagramas: por grupo de ejercicio (multifase) y el del calentamiento por id ───────────
-    def es_placeholder(d):
-        svg = (d or {}).get('svg', '')
-        return not svg or 'data-placeholder' in svg
-
-    grupos, i = [], 0
-    ejercicios_d = [d for d in diagramas if not str(d.get('id', '')).startswith(('calentamiento', 'vuelta_a_la_calma'))]
-    while i < len(ejercicios_d):
-        nombre = ejercicios_d[i].get('nombre')
-        grupo = []
-        while i < len(ejercicios_d) and ejercicios_d[i].get('nombre') == nombre:
-            grupo.append(ejercicios_d[i])
-            i += 1
-        grupos.append(grupo)
-
-    def diagramas_de(bloque_idx_ejercicio, tipo):
-        if tipo == 'calentamiento':
-            d = next((d for d in diagramas if str(d.get('id', '')).startswith('calentamiento')), None)
-            return [] if es_placeholder(d) else [d]
-        if bloque_idx_ejercicio < len(grupos):
-            return [d for d in grupos[bloque_idx_ejercicio] if not es_placeholder(d)]
-        return []
 
     # ── Dibujo ────────────────────────────────────────────────────────────────
     def espacio_libre():
@@ -487,7 +518,35 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas):
             alto += pdf.multi_cell(ancho_texto - 4, 4.9, item, align='L', dry_run=True, output='HEIGHT')
         return max(alto, 5) + 3.2
 
+    def campos_pista(campos):
+        extras = {'Puntos clave', 'Errores frecuentes', 'Qué observar', 'Cómo facilitar',
+                  'Cómo complicar', 'Progresión'}
+        practica = [c for c in campos if c['etiqueta'] not in extras]
+        # Some older cards only have coaching notes after the duration.
+        return practica if any(c['etiqueta'] != 'Duración' for c in practica) else campos
+
+    def texto_pista(campo):
+        cuerpo = ' '.join(filter(None, [campo['texto'], *campo['items']]))
+        return f"{campo['etiqueta']}: {cuerpo}" if campo['etiqueta'] else cuerpo
+
+    def alto_pista(campo, ancho):
+        pdf.set_font('Inter', '', 9)
+        return pdf.multi_cell(ancho, 4.1, texto_pista(campo), align='L', dry_run=True, output='HEIGHT') + 1.7
+
     def fila(campo):
+        if pista:
+            *_, x, ancho = geometria()
+            alto = alto_pista(campo, ancho)
+            if alto > espacio_libre() and lateral and lateral['pagina'] == pdf.page_no():
+                cerrar_lateral()
+                x, ancho = ML, ANCHO
+                alto = alto_pista(campo, ancho)
+            asegurar(alto)
+            pdf.set_text_color(*TINTA)
+            pdf.set_x(x)
+            pdf.multi_cell(ancho, 4.1, texto_pista(campo), align='L', new_x='LMARGIN', new_y='NEXT')
+            pdf.ln(1.7)
+            return
         _, _, _, ancho_t, _, ancho_sin = geometria()
         asegurar(alto_fila(campo, ancho_t if campo['etiqueta'] else ancho_sin) + 1)
         x_et, ancho_et, x_t, ancho_t, x_sin, ancho_sin = geometria()     # tras un posible salto de página
@@ -519,52 +578,58 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas):
 
     def preparar_diagramas(lista, ancho_max=None, alto_max=None, ancho_max_ancho=None):
         """Convierte cada SVG a PNG y calcula su tamaño en la página (sin pasar de ALTO_MAX_DIAGRAMA)."""
-        from PIL import Image
         ancho_max = ancho_max or ANCHO_DIAGRAMA
         alto_max = alto_max or ALTO_MAX_DIAGRAMA
         listos = []
         for d in lista:
             try:
-                ruta = _svg_a_png(d['svg'])
-                with Image.open(ruta) as im:
-                    proporcion = im.height / im.width
+                imagen, proporcion = _svg_a_png(d['svg'], d['dimensiones'])
                 # media pista (casi cuadrada): admite más ancho para que los jugadores se distingan
                 limite = ancho_max_ancho if (ancho_max_ancho and proporcion < 1.3) else ancho_max
                 ancho = min(limite, alto_max / proporcion)
-                listos.append({'ruta': ruta, 'ancho': ancho, 'alto': ancho * proporcion, 'titulo': d.get('titulo')})
+                listos.append({'imagen': imagen, 'ancho': ancho, 'alto': ancho * proporcion, 'titulo': d.get('titulo')})
             except Exception:
                 logger.exception('No se pudo convertir un diagrama del PDF')
         return listos
 
+    ancho_columna = (ANCHO - SEPARACION_LATERAL) / 2
+
+    def alto_titulo_diagrama(d, ancho):
+        if not d.get('titulo'):
+            return 0
+        pdf.set_font('InterSB', '', 7)
+        return pdf.multi_cell(ancho, 3.5, d['titulo'], align='L', dry_run=True, output='HEIGHT')
+
+    def pintar_figura(d, x, y, ancho):
+        if d.get('titulo'):
+            pdf.set_xy(x, y)
+            pdf.set_font('InterSB', '', 7)
+            pdf.set_text_color(*GRIS)
+            pdf.multi_cell(ancho, 3.5, d['titulo'], align='L')
+            y = pdf.get_y()
+        pdf.image(d['imagen'], x=x, y=y, w=d['ancho'])
+
+    def alto_diagramas(listos):
+        return max((d['alto'] + alto_titulo_diagrama(d, ancho_columna) for d in listos), default=0) + 4
+
     def pintar_diagramas(listos):
-        for d in listos:
-            try:
-                asegurar(d['alto'] + 8)
-                if d.get('titulo'):
-                    pdf.set_font('InterSB', '', 7)
-                    pdf.set_text_color(*GRIS)
-                    pdf.set_x(ML)
-                    pdf.cell(ANCHO, 4, str(d['titulo']).upper(), new_x='LMARGIN', new_y='NEXT')
-                pdf.image(d['ruta'], x=ML, w=d['ancho'])
-                pdf.set_y(pdf.get_y() + 4)
-            finally:
-                os.unlink(d['ruta'])
+        for i in range(0, len(listos), 2):
+            pareja = listos[i:i + 2]
+            alto = alto_diagramas(pareja)
+            asegurar(alto)
+            y = pdf.get_y()
+            for col, d in enumerate(pareja):
+                pintar_figura(d, ML + col * (ancho_columna + SEPARACION_LATERAL), y, ancho_columna)
+            pdf.set_y(y + alto)
 
     def pintar_lateral(d):
         """Primer diagrama de un bloque: a la izquierda; las filas siguientes se colocan a su derecha."""
-        try:
-            y0 = pdf.get_y()
-            if d.get('titulo'):
-                pdf.set_xy(ML, y0)
-                pdf.set_font('InterSB', '', 7)
-                pdf.set_text_color(*GRIS)
-                pdf.cell(d['ancho'], 4, str(d['titulo']).upper())
-                y0 += 4.5
-            pdf.image(d['ruta'], x=ML, y=y0, w=d['ancho'])
-            lateral.update(pagina=pdf.page_no(), y_fin=y0 + d['alto'] + 1, x=ML + d['ancho'] + SEPARACION_LATERAL)
-            pdf.set_xy(ML, y0)
-        finally:
-            os.unlink(d['ruta'])
+        y0 = pdf.get_y()
+        alto_titulo = alto_titulo_diagrama(d, d['ancho'])
+        pintar_figura(d, ML, y0, d['ancho'])
+        lateral.update(pagina=pdf.page_no(), y_fin=y0 + alto_titulo + d['alto'] + 1,
+                       x=ML + d['ancho'] + SEPARACION_LATERAL)
+        pdf.set_xy(ML, y0)
 
     def cerrar_lateral():
         """Al acabar las filas, si el diagrama baja más que el texto, sigue por debajo de él."""
@@ -572,15 +637,26 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas):
             pdf.set_y(lateral['y_fin'] + 1)
         lateral.clear()
 
+    if avisos:
+        titulo_seccion("Avisos")
+        for aviso in avisos:
+            pdf.set_font('Inter', '', 9)
+            pdf.set_text_color(*TINTA)
+            pdf.set_x(ML)
+            pdf.multi_cell(ANCHO, 4.4, aviso, align='L', new_x='LMARGIN', new_y='NEXT')
     bloques = _parsear_sesion_para_pdf(sesion_texto)
-    n_ejercicio = -1
+    figuras = _diagramas_por_bloque(bloques, diagramas)
     for pos, bloque in enumerate(bloques):
         tipo = bloque['tipo']
         if tipo == 'seccion':
             titulo = bloque['titulo']
             # un título de sección nunca se queda solo al pie: si lo siguiente es un ejercicio, pide sitio para empezarlo
-            if pos + 1 < len(bloques) and bloques[pos + 1]['tipo'] in ('ejercicio', 'calentamiento'):
-                asegurar(min(150, pdf.h - MARGEN_INFERIOR - 25))
+            siguiente = pos + 1
+            while siguiente < len(bloques) and bloques[siguiente]['tipo'] == 'texto':
+                siguiente += 1
+            if ('DESCANSO' not in titulo.upper() and siguiente < len(bloques)
+                    and bloques[siguiente]['tipo'] in ('ejercicio', 'actividad')):
+                asegurar(min(84 if pista else 150, pdf.h - MARGEN_INFERIOR - 25))
             if 'DESCANSO' in titulo.upper():
                 asegurar(14)
                 pdf.ln(2)
@@ -597,9 +673,11 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas):
             pdf.set_x(ML)
             pdf.multi_cell(ANCHO, 5, bloque['texto'], align='L')
             pdf.ln(2)
-        elif tipo == 'calentamiento':
+        elif tipo == 'actividad':
             campos = _campos_de_bloque(bloque['lineas'])
-            listos = preparar_diagramas(diagramas_de(None, 'calentamiento'), ANCHO_LATERAL, ALTO_LATERAL, ANCHO_LATERAL_APAISADO)
+            if pista:
+                campos = campos_pista(campos)
+            listos = preparar_diagramas(figuras.get(bloque['clave'], []), ANCHO_LATERAL, ALTO_LATERAL, ANCHO_LATERAL_APAISADO)
             if listos:
                 asegurar(min(listos[0]['alto'] + 25, pdf.h - MARGEN_INFERIOR - 25))
                 pintar_lateral(listos[0])
@@ -608,15 +686,21 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas):
             cerrar_lateral()
             pintar_diagramas(listos[1:])
         elif tipo == 'ejercicio':
-            n_ejercicio += 1
             campos = _campos_de_bloque(bloque['lineas'])
-            m = re.match(r'^(Ejercicio \d+(?:\.\d+)?)\s*(?:\([^)]*\))?\s*:?\s*(.*)$', bloque['titulo'])
-            rotulo, nombre = (m.group(1), m.group(2)) if m else ('Ejercicio', bloque['titulo'])
+            if pista:
+                campos = campos_pista(campos)
+            rotulo, nombre = bloque['rotulo'], bloque['titulo']
             pdf.set_font('Sora', 'B', 12.5)
             alto_titulo = pdf.multi_cell(ANCHO, 6.4, nombre or rotulo, align='L', dry_run=True, output='HEIGHT')
-            listos = preparar_diagramas(diagramas_de(n_ejercicio, 'ejercicio'), ANCHO_LATERAL, ALTO_LATERAL, ANCHO_LATERAL_APAISADO)
+            listos = preparar_diagramas(figuras.get(bloque['clave'], []), ANCHO_LATERAL, ALTO_LATERAL, ANCHO_LATERAL_APAISADO)
             # título + diagrama + al menos una fila de texto en la misma página: nunca un título suelto abajo
             necesario = alto_titulo + 12 + (listos[0]['alto'] if listos else 0) + 10
+            estimado = sum(alto_pista(c, ANCHO - 52) if pista else alto_fila(c) for c in campos)
+            necesario = max(necesario, alto_titulo + 14 + estimado)
+            if pista and len(listos) > 1:
+                # Keep the return phase with its exercise when both fit on a page.
+                necesario += sum(alto_diagramas(listos[i:i + 2]) for i in range(1, len(listos), 2))
+                necesario += alto_titulo_diagrama(listos[0], listos[0]['ancho'])
             asegurar(min(necesario, pdf.h - MARGEN_INFERIOR - 25))
             pdf.ln(2.5)
             pdf.set_font('InterSB', '', 7.5)

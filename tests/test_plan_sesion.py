@@ -38,6 +38,8 @@ def test_la_suma_de_tiempos_no_pasa_de_la_duracion_ni_se_queda_corta_mas_de_10_m
     plan = plan_de_tiempos(duracion, edad)
     suma = plan.t_calentamiento + plan.t_vuelta + plan.t_descanso + sum(plan.duraciones)
     assert duracion - 10 <= suma <= duracion, (edad, duracion, suma)
+    assert 0 <= plan.t_cambios < 5
+    assert suma + plan.t_cambios == duracion
 
 
 @pytest.mark.parametrize("edad", EDADES)

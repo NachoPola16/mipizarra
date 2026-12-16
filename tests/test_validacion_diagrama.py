@@ -7,6 +7,23 @@ import pytest
 from rag_engine import _extraer_conteo_nc_m, _validar_diagrama
 
 
+@pytest.mark.parametrize("cantidad", [1, 2, 0, 3, True, "2", None])
+def test_per_player_balls_are_bounded_and_survive_editing(cantidad):
+    from diagram_renderer import BALON, render_diagram
+    from main import _sanear_diagrama
+
+    dibujo = _sanear_diagrama({
+        "tipo": "media_pista",
+        "jugadores_ataque": [{"id": "A1", "x": 20, "y": 30}, {"id": "A2", "x": 80, "y": 30}],
+        "jugadores_defensa": [], "movimientos": [], "balon_inicio": {"por_jugador": cantidad},
+    })
+    if type(cantidad) is int and cantidad in (1, 2):
+        assert not _validar_diagrama(dibujo)
+        assert render_diagram(dibujo).count(f'fill="{BALON}"') == cantidad * 2
+        dibujo["balon_inicio"]["portador"] = "A1"
+    assert _validar_diagrama(dibujo)
+
+
 # ── _extraer_conteo_nc_m ─────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("nombre, esperado", [
@@ -413,3 +430,40 @@ def test_el_esquema_de_decodificacion_exige_a_pos_o_a_segun_el_tipo():
         assert "a_pos" in por_tipo[tipo]
     assert "a" in por_tipo["pase"]
     assert "a_pos" not in por_tipo["tiro"] and "a" not in por_tipo["tiro"]
+
+
+def test_named_ball_carriers_and_equipment():
+    from main import _sanear_diagrama
+    d = _sanear_diagrama({
+        "tipo": "media_pista",
+        "jugadores_ataque": [{"id": "A1", "x": 20, "y": 30}, {"id": "A2", "x": 80, "y": 30}],
+        "jugadores_defensa": [], "movimientos": [], "balon_inicio": {"portadores": ["A1", "A2"]},
+        "marcas": [{"tipo": "pivote", "x": 50, "y": 50}],
+    })
+    assert not _validar_diagrama(d)
+    d["marcas"][0]["x"] = -1
+    assert _validar_diagrama(d)
+    d["marcas"] = []
+    d["balon_inicio"]["portadores"][1] = "A1"
+    assert _validar_diagrama(d)
+
+
+def test_floor_ring_is_distinct_from_a_cone():
+    from diagram_renderer import COLORES_ARO, render_diagram
+    from main import _sanear_diagrama
+
+    marca = {"tipo": "aro", "x": 20, "y": 45, "color": "azul"}
+    dibujo = {
+        "tipo": "media_pista",
+        "jugadores_ataque": [{"id": "A1", "x": 50, "y": 65}],
+        "jugadores_defensa": [], "movimientos": [], "balon_inicio": {},
+        "conos": [{"x": 80, "y": 45}], "marcas": [marca],
+    }
+    saneado = _sanear_diagrama(dibujo)
+    assert _validar_diagrama(saneado) is None
+    svg = render_diagram(saneado)
+    assert '<circle class="aro-suelo"' in svg
+    assert COLORES_ARO["azul"] in svg
+    assert "<polygon" in svg
+    marca["color"] = "url(https://example.test/invalid)"
+    assert _validar_diagrama(dibujo) == "Color de aro de suelo no válido"

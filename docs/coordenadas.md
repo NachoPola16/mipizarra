@@ -246,3 +246,35 @@ The line is drawn as a curve instead of straight:
 
 The direction of the deviation is relative to the movement: positive curves to the left of the player
 according to their direction of travel; negative, to their right. For `bote`, the sine wave follows the curve.
+
+
+## Floor equipment and ball ownership
+
+A library diagram can carry up to 24 `marcas` with numeric `x` and `y` between 0 and 100.
+Types are `escalera`, `churro`, `pivote` and `aro`. Only floor hoops accept an optional
+`color` (`azul`, `rojo`, `verde` or `amarillo`). A floor hoop is distinct from the basket
+at `canasta`. This fragment assumes players A1 and A2 are already in the drawing.
+
+```json
+{
+  "marcas": [
+    {"tipo": "aro", "x": 30, "y": 45, "color": "azul"},
+    {"tipo": "aro", "x": 70, "y": 45, "color": "verde"}
+  ],
+  "balon_inicio": {"portadores": ["A1", "A2"]}
+}
+```
+
+Choose one starting mode per diagram. Use `portador` for one player, `portadores` for
+a nonempty list of distinct player IDs, or `por_jugador` for one or two balls per player.
+
+### Personal board format
+
+The [drill editor](coach-guide.md) uses a 500 × 470 canvas with up to 12 phases.
+Each phase holds up to 30 pieces (`A` attack, `D` defense, `B` ball, `C` cone, `R` floor hoop)
+and 40 arrows. Setting `defensa` to true suppresses the final shot.
+
+The optional `ejercicio` sheet accepts `objetivo` (160 characters), `grupo` (80),
+`material` (200), `organizacion` (1500), `consigna` (400) and integer `minutos` (1–180).
+Use the board importer to reopen this JSON. Library cards require their own normalized
+coordinates and [exercise schema](esquema-ejercicios.md).

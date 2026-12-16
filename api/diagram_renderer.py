@@ -296,10 +296,40 @@ def _etiqueta(jid, defensor: bool) -> str:
     return "X" + num if defensor else num
 
 
+TIPOS_MARCA = ("escalera", "churro", "pivote", "aro")
+COLORES_ARO = {"azul": "#2264a6", "rojo": "#b32b37", "verde": "#257449", "amarillo": "#967000"}
+
+
+def _draw_mark(svg: list, marca: dict, to_px) -> None:
+    x, y = to_px(marca["x"], marca["y"])
+    tipo = marca["tipo"]
+    if tipo == "escalera":
+        svg.append(f'<rect class="escalera" x="{x-17:.1f}" y="{y-72:.1f}" width="34" height="144" '
+                   'fill="#fff1d2" stroke="#67431e" stroke-width="3"/>')
+        for paso in range(-48, 49, 24):
+            svg.append(f'<path d="M {x-17:.1f},{y+paso:.1f} h 34" stroke="#67431e" stroke-width="3"/>')
+    elif tipo == "churro":
+        svg.append(f'<path class="churro" d="M {x-18:.1f},{y+22:.1f} l 36,-44" '
+                   'stroke="#2264a6" stroke-width="10" stroke-linecap="round"/>')
+    elif tipo == "pivote":
+        svg.append(f'<path class="pivote" d="M {x+32:.1f},{y+8:.1f} A 33,33 0 1 1 {x-32:.1f},{y+8:.1f}" '
+                   'fill="none" stroke="#1b1b1f" stroke-width="3" marker-end="url(#arr)"/>')
+    elif tipo == "aro":
+        color = marca.get("color")
+        pintado = color if isinstance(color, str) and color in COLORES_ARO else None
+        titulo = f"Aro de suelo {pintado}" if pintado else "Aro de suelo"
+        trazo = COLORES_ARO[pintado] if pintado else TINTA
+        svg.append(f'<circle class="aro-suelo" cx="{x:.1f}" cy="{y:.1f}" r="32" fill="none" '
+                   f'stroke="{trazo}" stroke-width="5" aria-label="{titulo}"/>')
+
+
 def _draw_players_and_moves(svg: list, data: dict, to_px) -> None:
     tipo_pista = data.get("tipo", "media_pista")
     pos_ataque, pos_defensa, pos_conos = _posiciones_dibujo(data, tipo_pista)
     posiciones = {}
+
+    for marca in data.get("marcas", []):
+        _draw_mark(svg, marca, to_px)
 
     for j, p in zip(data.get("jugadores_ataque", []), pos_ataque):
         jid = j["id"]
@@ -315,11 +345,15 @@ def _draw_players_and_moves(svg: list, data: dict, to_px) -> None:
         svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{RADIO_JUGADOR}" fill="#ffffff" stroke="{TINTA}" stroke-width="3"/>')
         svg.append(f'<text x="{x:.1f}" y="{y+6.5:.1f}" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="18" font-weight="bold" fill="{TINTA}">{html.escape(_etiqueta(jid, True))}</text>')
 
-    if "balon_inicio" in data:
-        portador = data["balon_inicio"].get("portador")
-        if portador in posiciones:
-            bx, by = to_px(*posiciones[portador])
-            bx, by = bx + 28, by - 28
+    inicio = data.get("balon_inicio") or {}
+    cantidad = inicio.get("por_jugador")
+    portadores = set(posiciones) if cantidad else set(inicio.get("portadores", [inicio.get("portador")]))
+    for jugador, pos in posiciones.items():
+        if jugador not in portadores:
+            continue
+        x, y = to_px(*pos)
+        for dx in ((28, -28) if cantidad == 2 else (28,)):
+            bx, by = x + dx, y - 28
             svg.append(f'<circle cx="{bx:.1f}" cy="{by:.1f}" r="13" fill="{BALON}" stroke="{TINTA}" stroke-width="2"/>')
             svg.append(f'<path d="M{bx-13:.1f} {by:.1f} H{bx+13:.1f} M{bx:.1f} {by-13:.1f} V{by+13:.1f} '
                        f'M{bx-9.2:.1f} {by-9.2:.1f} Q{bx-4.3:.1f} {by:.1f} {bx-9.2:.1f} {by+9.2:.1f} '
@@ -339,7 +373,6 @@ def _draw_players_and_moves(svg: list, data: dict, to_px) -> None:
         r = (L-d)/L
         return x1, y1, x1+dx*r, y1+dy*r
 
-    portador_balon = (data.get("balon_inicio") or {}).get("portador")
     movimientos = _unir_botes_seguidos(sorted(data.get("movimientos", []), key=lambda m: m.get("orden", 0)))
     for mov in movimientos:
         tipo      = mov.get("tipo", "desplazamiento")
@@ -360,7 +393,7 @@ def _draw_players_and_moves(svg: list, data: dict, to_px) -> None:
             # slalom: varios botes seguidos del mismo jugador, una sola onda continua con una flecha
             ruta = _apartar_de_conos([(x1, y1)] + [to_px(*posicion_de(p, tipo_pista)) for p in mov["_ruta"]],
                                      [to_px(*p) for p in pos_conos])
-            path_d, xf, yf, ux, uy = _ruta_ondulada(ruta, RADIO_JUGADOR + (32 if portador_balon == de else 6), 26)
+            path_d, xf, yf, ux, uy = _ruta_ondulada(ruta, RADIO_JUGADOR + (32 if de in portadores else 6), 26)
             svg.append(f'<path d="{path_d}" fill="none" stroke="#ffffff" stroke-width="8" opacity="0.9" '
                        f'stroke-linecap="round" stroke-linejoin="round"/>')
             svg.append(f'<path d="{path_d}" fill="none" stroke="#1b1b1f" stroke-width="3" '
@@ -375,7 +408,7 @@ def _draw_players_and_moves(svg: list, data: dict, to_px) -> None:
             a, b, c, d2 = shorten(x1, y1, x2, y2, 26)
             if tipo == "bote":
                 # el bote arranca fuera del jugador (y del balón si lo lleva en la mano) para no pisarlos
-                a, b = _avanza(a, b, c, d2, RADIO_JUGADOR + (32 if portador_balon == de else 6))
+                a, b = _avanza(a, b, c, d2, RADIO_JUGADOR + (32 if de in portadores else 6))
                 if curvature is not None:
                     cx_ctrl, cy_ctrl = _bezier_ctrl_pt(a, b, c, d2, curvature)
                     path_d = _wavy_path(a, b, c, d2, cx=cx_ctrl, cy=cy_ctrl)

@@ -4,6 +4,7 @@ import logging
 import re
 
 import requests
+from cliente_modelo import FalloModelo, pedir_texto
 
 from config import AMBITO_GENERAL, MODEL_REGLAMENTO, MODEL_SESION, OLLAMA_URL
 from contexto import consultar_coleccion, nombre_ambito, normalizar_ambito
@@ -66,23 +67,15 @@ def recuperar_contexto_reglamento(pregunta: str, ambito: str = AMBITO_GENERAL) -
     filtro_ccaa = {"ambito": ambito}
     consulta = consulta_ampliada(pregunta)      # solo para buscar; al modelo le llega la pregunta original
 
-    # Presupuesto de caracteres POR COLECCIÓN, no un recorte sobre la suma: los fragmentos del .md
-    # curado van primero y, si se recortaba el conjunto, los PDF (donde a veces está el dato)
-    # nunca llegaban al modelo. Del .md curado se piden más fragmentos porque es la colección más
-    # fiable y el fragmento correcto no siempre queda entre los tres primeros. Los PDF, sin curar, pesan
-    # poco: con 4 fragmentos de PDF el modelo contestaba con cifras de una tabla ajena (31/35 aciertos en
-    # 7 preguntas x 5 repeticiones); con 2 y el .md como base, 35/35.
+    # Keep a separate prompt budget for local rules, general rules and coaching material.
     contexto_ccaa = ""
     if especifico:
-        contexto_ccaa = "\n".join(filter(None, [
-            consultar_coleccion("reglamento_md", consulta, n_resultados=6, where=filtro_ccaa)[:2800],
-            consultar_coleccion("reglamento", consulta, n_resultados=3, where=filtro_ccaa)[:800],
-        ]))
-    contexto_general = "\n".join(filter(None, [
-        consultar_coleccion("reglamento_md", consulta, n_resultados=6, where=filtro_general)[:3600],
-        consultar_coleccion("reglamento", consulta, n_resultados=2, where=filtro_general)[:700],
-    ]))
-    contexto_curado = consultar_coleccion("teoria_md", consulta, n_resultados=2)
+        contexto_ccaa = consultar_coleccion("reglamento_md", consulta, n_resultados=6, where=filtro_ccaa)[:2800]
+    if _consulta_cupo(pregunta):
+        filtro_general = {"$and": [filtro_general, {"documento": "reglamento_fiba_normas_clave.md"},
+                                   {"seccion": "Estructura del partido (FIBA senior)"}]}
+    contexto_general = consultar_coleccion("reglamento_md", consulta, n_resultados=6, where=filtro_general)[:3600]
+    contexto_curado = "" if _consulta_cupo(pregunta) else consultar_coleccion("teoria_md", consulta, n_resultados=2)
 
     partes = []
     if contexto_ccaa:
@@ -94,6 +87,65 @@ def recuperar_contexto_reglamento(pregunta: str, ambito: str = AMBITO_GENERAL) -
     return partes
 
 
+def _reloj_tras_rebote(pregunta: str, partes: list[str]) -> str | None:
+    """Return the reviewed rule verbatim for a simple shot-clock question after rim contact."""
+    texto = pregunta.casefold()
+    if not (re.search(r"\b(?:rebote|rebotea|recupera\w*)\b", texto)
+            and re.search(r"\b(?:segundos?|reloj|posesi[oó]n)\b", texto)
+            and re.search(r"\b(?:toca|tocado|toc[oó]|golpea|da en) (?:el )?aro\b", texto)):
+        return None
+    if re.search(r"\b(?:no|sin|libres?|falta|saque|mini\w*|u-?\d+|nba|pr[oó]rroga|periodo|cuarto)\b", texto):
+        return None
+    for parte in partes:
+        if parte.startswith("--- REGLAMENTO GENERAL"):
+            encontrado = re.search(r"^### Reloj de posesión tras un rebote \(Art\. [0-9.]+\)\s*\n([^\n]+)$",
+                                   parte, re.MULTILINE)
+            if encontrado and encontrado[1].endswith("."):
+                return encontrado[1]
+    return "No encuentro la regla verificada del reloj de posesión tras el rebote en los extractos disponibles."
+
+
+def _consulta_cupo(pregunta: str) -> bool:
+    texto = " ".join(pregunta.casefold().split())
+    return bool(
+        re.search(r"\b(?:tiempos? muertos?|time[ -]?outs?)\b", texto)
+        and re.search(r"\b(?:cu[aá]nt[oa]s|n[uú]mero|cantidad|m[aá]ximo|cupo|total|reparten)\b", texto)
+        and not re.search(r"\b(?:dura\w*|segundos|minutos de duraci[oó]n)\b", texto)
+    )
+
+
+def _cupo_tiempos(pregunta: str, partes: list[str], nombre: str, especifico: bool) -> str:
+    """Keep local uncertainty separate from the verified FIBA allowance."""
+    local = any(p.startswith("--- NORMATIVA DE ") for p in partes)
+    aviso = ""
+    if especifico:
+        aviso = (f"No puedo confirmar el cupo de esta competición de {nombre} con los extractos disponibles."
+                 if local else f"No encuentro normativa vigente verificada de {nombre} para esta consulta.")
+        aviso += "\n\n"
+    if re.search(r"\b(?:mini\w*|benjam[ií]n\w*|prebenjam[ií]n\w*|alev[ií]n\w*|infantil\w*|cadete\w*|"
+                 r"escolar\w*|j[uú]nior\w*|formaci[oó]n|u[ -]?\d+|nba|wnba|3\s*[cx×]\s*3|ncaa)\b", pregunta, re.I):
+        return aviso + "Para confirmar el cupo necesito las bases vigentes de esa categoría y competición."
+    general = next((p for p in partes if p.startswith("--- REGLAMENTO GENERAL")), "")
+    regla = " ".join(general.split())
+    evidencia = (
+        "Cada equipo tiene 2 tiempos muertos en la primera parte y 3 en la segunda parte",
+        "un máximo de 2 de esos 3 cuando el reloj marca 2:00 minutos o menos del cuarto cuarto",
+        "1 tiempo muerto en cada prórroga",
+        "Los tiempos muertos no usados no se acumulan",
+    )
+    if not all(frase in regla for frase in evidencia):
+        return aviso + "No encuentro información suficiente para confirmar el número de tiempos muertos."
+    return aviso + (
+        "En FIBA 5 contra 5, cada equipo dispone de **5 tiempos muertos** en el tiempo reglamentario "
+        "(10 entre ambos equipos).\n\n"
+        "• **Primera parte** (cuartos 1 y 2 juntos) — 2 por equipo.\n"
+        "• **Segunda parte** (cuartos 3 y 4 juntos) — 3 por equipo. De esos tres, como máximo dos "
+        "pueden usarse cuando quedan 2:00 o menos del último cuarto.\n"
+        "• **Cada prórroga** — 1 adicional por equipo.\n\n"
+        "Los que sobren no se trasladan a la siguiente parte ni a una prórroga."
+    )
+
+
 def responder_duda_reglamento(pregunta: str, ambito: str = AMBITO_GENERAL) -> str:
     """Modo 3: responde una duda de reglamento o fundamento técnico.
 
@@ -101,19 +153,27 @@ def responder_duda_reglamento(pregunta: str, ambito: str = AMBITO_GENERAL) -> st
     (carpeta de data/reglamento/). Con una comunidad se recupera primero su normativa
     y se completa con la general: la específica prevalece cuando ambas difieren.
 
-    Capas de recuperación: "reglamento_md" (los .md curados, por ámbito, siempre
-    disponibles), "reglamento" (PDF oficiales locales, opcionales; mismo filtro por
-    ámbito) y "teoria_md" (fundamentos técnicos). Todo sin etiqueta de origen."""
+    Consult current rules by scope and add coaching theory when available."""
     ambito = normalizar_ambito(ambito)
     especifico = ambito != AMBITO_GENERAL
     nombre = nombre_ambito(ambito)
+    pregunta = " ".join(pregunta.split())
     partes = recuperar_contexto_reglamento(pregunta, ambito)
+    if not partes:
+        return "No encuentro información para responder a esta consulta en la biblioteca documental."
+    if _consulta_cupo(pregunta):
+        return _cupo_tiempos(pregunta, partes, nombre, especifico)
+    if not especifico:
+        regla = _reloj_tras_rebote(pregunta, partes)
+        if regla:
+            return regla
 
-    if especifico:
+    sin_norma_local = especifico and not any(p.startswith("--- NORMATIVA DE ") for p in partes)
+    if especifico and not sin_norma_local:
         instruccion_ambito = (
             f"ÁMBITO DE LA CONSULTA: {nombre}. Responde con la normativa de {nombre} cuando exista y "
             f"complétala con el reglamento general; si ambas difieren, indica cuál se aplica en {nombre}. "
-            f"Si no hay norma específica de {nombre} sobre el asunto, dilo brevemente y aplica la general. "
+            f"Si no hay norma específica de {nombre} sobre el asunto, no confirmes qué rige en la competición local. "
             f"Las reglas de juego que no dependen de la comunidad (violaciones, faltas, tiempos, material, "
             f"señales) se responden con el reglamento general de FIBA y de la federación española como en "
             f"cualquier otra consulta: no hace falta que {nombre} las regule para contestarlas.\n"
@@ -128,8 +188,8 @@ def responder_duda_reglamento(pregunta: str, ambito: str = AMBITO_GENERAL) -> st
     if partes:
         mensaje_usuario = (
             f"{instruccion_ambito}\n"
-            f"EXTRACTOS DE REGLAMENTO (pueden no cubrir toda la pregunta; si no "
-            f"encuentras la respuesta aquí, usa tu conocimiento pero dilo):\n"
+            f"EXTRACTOS DE REGLAMENTO (si los extractos no respaldan una respuesta normativa, "
+            f"indica que no encuentras información suficiente):\n"
             f"{chr(10).join(partes)}\n\nPREGUNTA: {pregunta}"
         )
     # Ollama falla a veces al cargar gemma4 (el proceso muere y devuelve 500 a los ~35 s) y a la segunda carga
@@ -141,18 +201,22 @@ def responder_duda_reglamento(pregunta: str, ambito: str = AMBITO_GENERAL) -> st
     for intento, modelo in enumerate(modelos, start=1):
         try:
             texto = _chat_reglamento(modelo, mensaje_usuario)
-        except Exception as e:
+        except FalloModelo as e:
+            if intento == len(modelos):
+                raise
             logger.warning(f"Error en reglamento (intento {intento}, {modelo}): {e}")
             continue
         if modelo != MODEL_REGLAMENTO:
             texto += ("\n\n*(Respuesta generada con el modelo reducido porque el principal no respondió: "
                       "contrástala con el reglamento.)*")
+        if sin_norma_local:
+            texto = f"No encuentro normativa vigente verificada de {nombre} para esta consulta.\n\n{texto}"
         return texto
-    return "No se pudo responder la consulta. Inténtalo de nuevo."
+
 
 
 def _chat_reglamento(modelo: str, mensaje_usuario: str) -> str:
-    r = requests.post(
+    texto, _ = pedir_texto(
         f"{OLLAMA_URL}/api/chat",
         json={
             "model": modelo,
@@ -167,5 +231,4 @@ def _chat_reglamento(modelo: str, mensaje_usuario: str) -> str:
         },
         timeout=180,
     )
-    r.raise_for_status()
-    return r.json()["message"]["content"].strip()
+    return texto.strip()

@@ -6,11 +6,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Política de Privacidad — MiPizarra</title>
 <meta name="description" content="Política de privacidad de MiPizarra, asistente de entrenamiento de baloncesto con IA.">
-<meta name="theme-color" content="#15120e">
 <meta name="robots" content="noindex, nofollow">
-<link rel="icon" type="image/svg+xml" href="{% static 'pizarra/brand/favicon.svg' %}">
-<link rel="alternate icon" href="{% static 'pizarra/brand/favicon.ico' %}">
-<link rel="apple-touch-icon" href="{% static 'pizarra/brand/apple-touch-icon.png' %}">
+{% include 'pizarra/_pwa.html' %}
 <link rel="stylesheet" href="{% static 'pizarra/css/fonts.css' %}">
 <link rel="stylesheet" href="{% static 'pizarra/css/theme.css' %}">
 <style>
@@ -106,12 +103,11 @@ footer a:hover { color: var(--text2); }
     </a>
 
     <h1>Política de Privacidad</h1>
-    <p class="meta">Última actualización: octubre de 2026</p>
+    <p class="meta">Última actualización: diciembre de 2026</p>
 
     <div class="highlight-box">
-        MiPizarra es una herramienta de uso personal. No recoge datos personales identificables,
-        no usa cookies de terceros y no envía ningún dato a servicios externos de IA.
-        El modelo de lenguaje se ejecuta íntegramente en el servidor propio.
+        Para usar MiPizarra necesitas una cuenta. La inteligencia artificial se ejecuta en el servidor propio.
+        Evita incluir nombres de jugadores, información de salud u otros datos personales en los textos libres.
     </div>
 
     <h2>1. Responsable del tratamiento</h2>
@@ -122,58 +118,33 @@ footer a:hover { color: var(--text2); }
 
     <h2>2. Datos que se recopilan</h2>
     <p>
-        Al guardar una sesión de entrenamiento (botón "Guardar sesión"), se almacenan los siguientes datos técnicos:
+        La cuenta guarda tu nombre de usuario y una huella criptográfica de tu contraseña.
+        Si guardas jugadas, quedan asociadas a tu cuenta. Si envías una valoración, se puede
+        guardar la sesión, la categoría, el objetivo, los minutos, tus notas, la puntuación y la fecha.
     </p>
-    <ul>
-        <li>Categoría de edad del equipo (ej. "U12", "Senior")</li>
-        <li>Duración de la sesión en minutos</li>
-        <li>Objetivo de entrenamiento introducido por el usuario</li>
-        <li>Sesión generada por la IA</li>
-        <li>Cambios o notas añadidos manualmente</li>
-        <li>Valoración numérica (1–5)</li>
-        <li>Fecha y hora del guardado</li>
-    </ul>
     <p>
-        No se recopilan nombre, apellidos, correo electrónico, dirección IP visible ni
-        ningún otro dato directamente identificable.
+        El servidor procesa direcciones IP para limitar intentos de acceso.
+        Los registros técnicos pueden contener direcciones IP y fragmentos de las consultas.
     </p>
-
     <h2>3. Finalidad</h2>
     <p>
-        Los datos guardados sirven para conservar un historial de sesiones de entrenamiento
-        y mejorar la calidad de las sugerencias de la herramienta. No se utilizan con fines
-        comerciales ni publicitarios.
+        Estos datos permiten gestionar el acceso, recuperar tus jugadas y detectar problemas técnicos.
+        Las valoraciones sirven para revisar la calidad de las propuestas.
     </p>
-
-    <h2>4. Almacenamiento y destinatarios</h2>
+    <h2>4. Almacenamiento</h2>
     <p>
-        Los datos se guardan como archivos JSON en el servidor doméstico propio del titular,
-        ubicado en España. No se ceden a terceros ni se transfieren fuera de la infraestructura
-        propia. No se utilizan servicios de cloud externo para el almacenamiento ni para la
-        inferencia del modelo de IA.
+        El servidor propio guarda las cuentas y jugadas en una base de datos SQLite y las valoraciones
+        en archivos JSON. Estos datos pueden incluirse en las copias de seguridad.
     </p>
-
     <h2>5. Inteligencia artificial</h2>
     <p>
-        Las sesiones y diagramas son generados por modelos de lenguaje abiertos (<strong>Qwen3</strong> y
-        <strong>Gemma</strong>), ejecutados localmente en el servidor. Los textos que introduces (objetivo, notas) se procesan
-        únicamente dentro del servidor propio y no se envían a ningún servicio externo de IA
-        (OpenAI, Anthropic, Google, etc.).
+        Los modelos de lenguaje funcionan en el servidor propio. La aplicación no envía tus consultas
+        a servicios externos de inteligencia artificial.
     </p>
-
     <h2>6. Cookies</h2>
     <p>
-        Esta herramienta utiliza únicamente la <strong>cookie CSRF</strong>
-        (<code>csrftoken</code>), necesaria para proteger los formularios contra ataques de
-        falsificación de solicitudes entre sitios. Es una cookie técnica de sesión que no
-        almacena datos personales y no requiere consentimiento según el RGPD y la LSSI.
-        No se usan cookies de terceros, de analítica ni publicitarias.
-    </p>
-    <p>
-        Si inicias sesión con una cuenta (opcional, solo para guardar jugadas del editor en el servidor),
-        se añade una <strong>cookie de sesión</strong> (<code>sessionid</code>) técnica y necesaria para mantener
-        la sesión, que se borra al cerrarla o caduca a los 30 días. De la cuenta se guardan el nombre de usuario,
-        la contraseña cifrada y las jugadas que guardes, en la base de datos del servidor propio.
+        La cookie <code>csrftoken</code> protege los formularios. La cookie <code>sessionid</code>
+        mantiene tu sesión abierta hasta que cierres sesión o caduque a los 30 días.
     </p>
 
     <h2>7. Tus derechos</h2>

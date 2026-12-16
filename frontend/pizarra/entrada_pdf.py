@@ -4,6 +4,7 @@ Solo biblioteca estándar. Rechaza tipos erróneos y tamaños desmedidos (un cue
 y deja pasar únicamente los SVG que dibuja `api/diagram_renderer.py`: sin DOCTYPE/entidades, sin referencias externas
 (`href`), sin scripts ni estilos y con un tope de elementos (un `<use>` anidado tardaba 14 s en renderizarse).
 """
+import math
 import re
 import xml.etree.ElementTree as _ET          # solo para la excepción ParseError
 
@@ -22,40 +23,70 @@ MAX_DIMENSION = 5_000
 _ETIQUETAS = {'svg', 'g', 'defs', 'marker', 'rect', 'line', 'path', 'circle', 'ellipse', 'polygon', 'polyline',
               'text', 'tspan'}
 _NUMERO = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$')
+_CLAVE_BLOQUE = re.compile(r'(?:[0-9]+(?:\.[0-9]+)?|calentamiento|vuelta_a_la_calma)')
+MAX_LADO_PNG = 900
 
 
 def _local(nombre):
     return nombre.rsplit('}', 1)[-1]
 
 
-def svg_permitido(svg):
-    """True si `svg` es un SVG simple, sin recursos externos ni construcciones que disparen el coste."""
+def _dimensiones_svg_permitido(svg):
+    """Return the dimensions of an SVG accepted by the PDF export."""
     if not isinstance(svg, str) or not svg or len(svg) > MAX_SVG:
-        return False
+        return None
     if '<!' in svg.replace('<!--', ''):          # DOCTYPE, ENTITY, CDATA: ninguno hace falta
-        return False
+        return None
     try:
         raiz = ET.fromstring(svg)
     except (_ET.ParseError, ValueError):       # defusedxml avisa con ValueError (entidades, DTD)
-        return False
+        return None
     if _local(raiz.tag) != 'svg':
-        return False
+        return None
     n = 0
     for el in raiz.iter():
         n += 1
         if n > MAX_ELEMENTOS or not isinstance(el.tag, str) or _local(el.tag) not in _ETIQUETAS:
-            return False
+            return None
         for atributo in el.attrib:
             nombre = _local(atributo).lower()
             if nombre == 'href' or nombre.startswith('on') or nombre == 'style':
-                return False
-    for dim in ('width', 'height'):
+                return None
+    caja = raiz.attrib.get('viewBox')
+    if caja is not None:
+        try:
+            x, y, ancho, alto = map(float, re.split(r'[\s,]+', caja.strip()))
+        except ValueError:
+            return None
+        if not all(math.isfinite(v) for v in (x, y, ancho, alto)):
+            return None
+        if not (1 <= ancho <= MAX_DIMENSION and 1 <= alto <= MAX_DIMENSION):
+            return None
+    else:
+        ancho = alto = None
+    dimensiones = []
+    for dim, defecto in (('width', ancho), ('height', alto)):
         valor = raiz.attrib.get(dim)
         if valor is not None:
-            m = _NUMERO.match(valor)
-            if not m or float(m.group(1)) > MAX_DIMENSION:
-                return False
-    return True
+            m = _NUMERO.fullmatch(valor)
+            if not m or not 1 <= float(m.group(1)) <= MAX_DIMENSION:
+                return None
+            defecto = float(m.group(1))
+        if defecto is None:
+            return None
+        dimensiones.append(defecto)
+    return tuple(dimensiones)
+
+
+def svg_permitido(svg):
+    """True if the SVG is accepted by the PDF export."""
+    return _dimensiones_svg_permitido(svg) is not None
+
+
+def dimensiones_png(ancho, alto):
+    """Bound allocation to 900 × 900 pixels and preserve aspect ratio to the nearest pixel."""
+    escala = MAX_LADO_PNG / max(ancho, alto)
+    return max(1, round(ancho * escala)), max(1, round(alto * escala))
 
 
 def _texto(valor, defecto, maximo):
@@ -79,6 +110,8 @@ def limpiar_entrada_pdf(data):
     duracion = data.get('duracion', 0)
     if isinstance(duracion, bool) or not isinstance(duracion, (int, float)):
         duracion = 0
+    elif isinstance(duracion, float) and not math.isfinite(duracion):
+        raise ValueError('duración no válida')
     duracion = max(0, min(int(duracion), 300))
     crudos = data.get('diagramas') or []
     if not isinstance(crudos, list) or len(crudos) > MAX_DIAGRAMAS:
@@ -87,12 +120,26 @@ def limpiar_entrada_pdf(data):
     for d in crudos:
         if not isinstance(d, dict):
             raise ValueError('diagrama no válido')
-        if not svg_permitido(d.get('svg', '')):
+        dimensiones = _dimensiones_svg_permitido(d.get('svg'))
+        if dimensiones is None:
             continue
+        bloque = _texto(d.get('bloque'), '', 24)
         diagramas.append({
             'id': _texto(d.get('id'), '', 80),
             'nombre': _texto(d.get('nombre'), '', 200),
             'titulo': _texto(d.get('titulo'), '', 200),
+            'bloque': bloque if _CLAVE_BLOQUE.fullmatch(bloque) else '',
             'svg': d['svg'],
+            'dimensiones': dimensiones,
         })
     return sesion, edad, objetivo, duracion, diagramas
+
+
+def opciones_pdf(data):
+    formato = data.get('formato', 'completo')
+    if formato not in ('completo', 'pista'):
+        raise ValueError('formato PDF no válido')
+    avisos = data.get('avisos', [])
+    if not isinstance(avisos, list) or len(avisos) > 40:
+        raise ValueError('avisos no válidos')
+    return formato, list(dict.fromkeys(_texto(a, '', 1000).strip() for a in avisos if a is not None))

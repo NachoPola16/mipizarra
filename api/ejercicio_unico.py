@@ -8,9 +8,10 @@ import json
 import logging
 
 import requests
+from cliente_modelo import pedir_texto
 
 from config import MODEL, OLLAMA_URL
-from diagramas import generar_coordenadas_ejercicio
+from diagramas import generar_coordenadas_ejercicio, nombre_sin_oposicion
 from ejercicios import cargar_ejercicios, construir_contexto_ejercicios, filtrar_ejercicios
 from lineas_rojas import aviso_pedido, instruccion_prompt, terminos_pedidos, violaciones
 
@@ -55,7 +56,7 @@ def _normalizar(ej) -> dict | None:
 
 
 def _pedir_ejercicio(prompt: str) -> dict | None:
-    r = requests.post(
+    texto, _ = pedir_texto(
         f"{OLLAMA_URL}/api/generate",
         json={
             "model":  MODEL,
@@ -67,9 +68,8 @@ def _pedir_ejercicio(prompt: str) -> dict | None:
         },
         timeout=120,
     )
-    r.raise_for_status()
     try:
-        return _normalizar(json.loads(r.json()["response"].strip()))
+        return _normalizar(json.loads(texto))
     except (ValueError, KeyError):
         return None
 
@@ -91,6 +91,7 @@ def _ejercicio_validado(edad: str, construir_prompt, permitidos=()) -> dict:
                           f"({detalle}). Hazlo de nuevo sin esos contenidos.\n\n")
         if intento == 2:
             return {}
+    ej["nombre"] = nombre_sin_oposicion(ej["nombre"], ej["descripcion"])
     diagrama = generar_coordenadas_ejercicio(ej["descripcion"], ej["nombre"])
     if diagrama:
         ej["diagrama"] = diagrama
@@ -118,14 +119,7 @@ def generar_ejercicio_unico(edad: str, objetivo: str, descripcion: str = "") -> 
             + f"\n{prohibido}{correccion}Ejercicios de referencia:\n{ctx}\n\n{_CAMPOS_PEDIDOS}"
         )
 
-    try:
-        ej = _ejercicio_validado(edad, construir_prompt, permitidos)
-        if ej:
-            logger.info(f"Ejercicio generado: {ej['nombre']}")
-        return ej
-    except Exception as e:
-        logger.warning(f"Error generando ejercicio: {e}")
-        return {}
+    return _ejercicio_validado(edad, construir_prompt, permitidos)
 
 
 def reprompt_ejercicio(edad: str, objetivo: str, nombre: str, descripcion: str, instruccion: str,
@@ -158,11 +152,4 @@ def reprompt_ejercicio(edad: str, objetivo: str, nombre: str, descripcion: str, 
             f"{prohibido}{correccion}Ejercicios de referencia:\n{ctx}\n\n{_CAMPOS_PEDIDOS}"
         )
 
-    try:
-        ej = _ejercicio_validado(edad, construir_prompt, permitidos)
-        if ej:
-            logger.info(f"Ejercicio corregido: {ej['nombre']}")
-        return ej
-    except Exception as e:
-        logger.warning(f"Error corrigiendo ejercicio: {e}")
-        return {}
+    return _ejercicio_validado(edad, construir_prompt, permitidos)

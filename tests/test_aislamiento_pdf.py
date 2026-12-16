@@ -58,7 +58,10 @@ class _BaseFalsa:
 
     def get_collection(self, nombre):
         self.pedidas.append(nombre)
-        raise KeyError(nombre)
+        return self
+
+    def count(self):
+        return 0
 
 
 @pytest.mark.parametrize("nombre", sorted(COLECCIONES_PDF))

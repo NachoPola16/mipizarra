@@ -61,6 +61,22 @@ GUION = textwrap.dedent('''
     assert datos["fases"][0]["flechas"][0]["curva"] == 0.2 and datos["fases"][0]["piezas"][0]["id"] == "A1"
     assert b"alicia" in c.get("/jugadas/", **H).content
 
+    ruta = "/jugadas/guardadas/"
+    detalle = f"{ruta}{pk}/"
+    guardada = c.get(detalle, **H).json()
+    espera = {"nombre": "Mi jugada", "datos": {**JUGADA, "etiquetas": "num"}}
+    choque = post(c, ruta, {**espera, "revision": None})
+    assert choque.status_code == 409 and choque.json()["actual"]["revision"] == guardada["revision"]
+    assert c.get(detalle, **H).json()["datos"] == guardada["datos"]
+    cambio = post(c, ruta, {**espera, "revision": guardada["revision"]})
+    assert cambio.status_code == 200 and cambio.json()["revision"] != guardada["revision"]
+    atrasada = post(c, ruta, {"nombre": "Mi jugada", "datos": JUGADA, "revision": guardada["revision"]})
+    assert atrasada.status_code == 409 and atrasada.json()["actual"]["revision"] == cambio.json()["revision"]
+    assert c.get(detalle, **H).json()["datos"]["etiquetas"] == "num"
+    assert post(c, ruta, {**espera, "revision": "mal"}).status_code == 400
+    eliminada = post(c, ruta, {**espera, "nombre": "Otra", "revision": cambio.json()["revision"]})
+    assert eliminada.status_code == 409 and eliminada.json()["actual"] is None
+
     # otra cuenta no ve ni borra las jugadas ajenas
     b = Client(); b.login(username="beto", password="clave-de-prueba-2")
     assert b.get(f"/jugadas/guardadas/{pk}/", **H).status_code == 404
@@ -76,6 +92,18 @@ GUION = textwrap.dedent('''
 
     assert c.delete(f"/jugadas/guardadas/{pk}/", **H).status_code == 200
     assert c.get("/jugadas/guardadas/", **H).json()["jugadas"] == []
+
+    drill = {"objetivo": "Cambiar de mano", "minutos": 10, "material": "Aro", "organizacion": "En parejas"}
+    board = {"ejercicio": drill, "fases": [{"piezas": [{"tipo": "R", "n": 1, "x": 50, "y": 100}]}]}
+    created = post(c, ruta, {"nombre": "Circuito", "datos": board, "revision": None})
+    assert created.status_code == 201
+    address = ruta + str(created.json()["id"]) + "/"
+    assert b.get(address, **H).status_code == 404
+    record = c.get(address, **H).json()["datos"]
+    assert record["ejercicio"] == drill and record["fases"][0]["piezas"][0]["id"] == "R1"
+    for wrong in ({"minutos": True}, {"minutos": 181}, {"material": "x" * 201}, {"grupo": {}}):
+        assert post(c, ruta, {"nombre": "Otro", "datos": {**board, "ejercicio": wrong}}).status_code == 400
+    assert c.delete(address, **H).status_code == 200
 
     # inicio de sesión: error con clave mala y freno tras varios fallos
     f = Client()
@@ -138,15 +166,15 @@ GUION_FRENO = textwrap.dedent('''
     codigos = []
     for i in range(20):
         c = Client()
-        r = c.post("/cuenta/entrar/", {"username": "Alicia", "password": "mala"}, HTTP_CF_CONNECTING_IP=f"10.0.0.{i}", **H)
+        r = c.post("/cuenta/entrar/", {"username": "Alicia", "password": "mala"}, REMOTE_ADDR=f"10.0.0.{i}", **H)
         codigos.append(r.status_code)
     assert 429 in codigos, codigos
     # even the right password is refused while the account is locked, from a fresh IP
-    r = Client().post("/cuenta/entrar/", {"username": "alicia", "password": "clave-de-prueba-1"}, HTTP_CF_CONNECTING_IP="10.9.9.9", **H)
+    r = Client().post("/cuenta/entrar/", {"username": "alicia", "password": "clave-de-prueba-1"}, REMOTE_ADDR="10.9.9.9", **H)
     assert r.status_code == 429, r.status_code
     # another account from another IP is not affected
     get_user_model().objects.create_user("beto", password="clave-de-prueba-2")
-    r = Client().post("/cuenta/entrar/", {"username": "beto", "password": "clave-de-prueba-2"}, HTTP_CF_CONNECTING_IP="10.8.8.8", **H)
+    r = Client().post("/cuenta/entrar/", {"username": "beto", "password": "clave-de-prueba-2"}, REMOTE_ADDR="10.8.8.8", **H)
     assert r.status_code == 302, r.status_code
     print("OK")
 ''')

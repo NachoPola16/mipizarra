@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -79,24 +80,24 @@ def _reemplazar(diagramas, diag_nombre, nuevo_nombre, nuevos):
     return json.loads(r.stdout)
 
 
-SESION = [{"id": "a", "nombre": "A", "titulo": "", "svg": "<svg>A</svg>"},
-          {"id": "b", "nombre": "B", "titulo": "fase 1", "svg": "<svg>B1</svg>"},
-          {"id": "b", "nombre": "B", "titulo": "fase 2", "svg": "<svg>B2</svg>"},
-          {"id": "c", "nombre": "C", "titulo": "", "svg": "<svg>C</svg>"}]
+SESION = [{"id": "a", "bloque": "1", "nombre": "A", "titulo": "", "svg": "<svg>A</svg>"},
+          {"id": "b", "bloque": "2.1", "nombre": "B", "titulo": "fase 1", "svg": "<svg>B1</svg>"},
+          {"id": "b", "bloque": "2.1", "nombre": "B", "titulo": "fase 2", "svg": "<svg>B2</svg>"},
+          {"id": "b_variante", "bloque": "2.2", "nombre": "B", "titulo": "", "svg": "<svg>C</svg>"}]
 
 
 def test_un_diagrama_nuevo_sustituye_al_viejo_en_su_misma_posicion():
-    r = _reemplazar(SESION, "B", "B corregido", [{"titulo": "", "svg": "<svg>NUEVO</svg>"}])
+    r = _reemplazar(SESION, "2.1", "B corregido", [{"titulo": "", "svg": "<svg>NUEVO</svg>"}])
     assert [d["svg"] for d in r] == ["<svg>A</svg>", "<svg>NUEVO</svg>", "<svg>C</svg>"]
-    assert r[1]["nombre"] == "B corregido" and r[1]["id"] == "B"
+    assert r[1]["nombre"] == "B corregido" and r[1]["id"] == "b" and r[1]["bloque"] == "2.1"
 
 
 def test_si_la_correccion_no_trae_diagrama_se_conserva_el_que_habia():
-    assert _reemplazar(SESION, "B", "B", []) == SESION
+    assert _reemplazar(SESION, "2.1", "B", []) == SESION
 
 
 def test_los_diagramas_de_los_demas_ejercicios_no_se_tocan():
-    r = _reemplazar(SESION, "A", "A2", [{"titulo": "x", "svg": "<svg>X</svg>"}])
+    r = _reemplazar(SESION, "1", "A2", [{"titulo": "x", "svg": "<svg>X</svg>"}])
     assert [d["svg"] for d in r][1:] == ["<svg>B1</svg>", "<svg>B2</svg>", "<svg>C</svg>"]
 
 
@@ -119,3 +120,9 @@ def test_sin_avisos_no_se_muestra_nada():
 def test_los_avisos_se_juntan_sin_repetir():
     texto = _avisos(["Has pedido «bloqueo».", "Has pedido «bloqueo».", "Has pedido «mano a mano»."])
     assert texto.startswith("Aviso:") and texto.count("«bloqueo»") == 1 and "«mano a mano»" in texto
+
+
+def test_session_and_reprompt_flows():
+    script = Path(__file__).with_name("frontend_session_flows.cjs")
+    result = subprocess.run(["node", str(script), str(PLANTILLA)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr

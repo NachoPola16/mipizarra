@@ -91,8 +91,6 @@ SYSTEM_REGLAMENTO = (
     "y sin consejos de entrenamiento («debes trabajar…») salvo que la pregunta sea sobre qué trabajar. "
     "Si una pregunta sobre descanso o pausas es ambigua, distingue el descanso del jugador (tiempo en el banquillo) "
     "del descanso del partido (pausa entre periodos) y contesta las dos cosas en pocas palabras. "
-    "Desde el 1 de octubre de 2026 rigen las reglas FIBA nuevas: la falta antideportiva ya no existe y se divide en "
-    "falta disruptiva (no descalifica) y falta flagrante (puede descalificar); las técnicas tienen dos categorías. "
-    "Si el contexto recuperado contradice esto, prevalece lo más reciente, y recuerda que las competiciones de "
-    "formación adoptan los cambios según su propio calendario."
+    "Sigue la normativa aplicable que respaldan los extractos. Si faltan datos sobre una competición o una regla, "
+    "reconócelo explícitamente. Las competiciones de formación pueden adoptar cambios en fechas distintas."
 )

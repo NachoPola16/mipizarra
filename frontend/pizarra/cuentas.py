@@ -1,13 +1,16 @@
 """Cuentas y jugadas guardadas: inicio de sesión de Django y una API mínima (listar, guardar, abrir y borrar)."""
+import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth import logout, views as vistas_auth
-from django.core.cache import cache
+from .limites import consumir, liberar
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods, require_POST
@@ -31,7 +34,8 @@ def _es_admin(request):
     return bool(admin) and request.user.is_authenticated and request.user.get_username() == admin
 
 
-BIBLIOTECA = Path(__file__).resolve().parent / 'static' / 'pizarra' / 'data' / 'jugadas.json'
+BIBLIOTECA = Path(os.environ.get('JUGADAS_PATH') or
+                  Path(__file__).resolve().parent / 'static' / 'pizarra' / 'data' / 'jugadas.json')
 ID_JUGADA = re.compile(r'^j_\d{3,4}$')
 
 
@@ -89,6 +93,8 @@ def biblioteca_guardar(request, jid):
         entrada['nombre'] = nombre.strip()[:120]
     if not validada.get('defensa'):
         entrada.pop('defensa', None)
+    if not validada.get('ejercicio'):
+        entrada.pop('ejercicio', None)
     JugadaBiblioteca.objects.update_or_create(id_jugada=jid, defaults={'datos': entrada})
     return JsonResponse({'ok': True, 'id': jid})
 
@@ -111,23 +117,15 @@ class Entrar(vistas_auth.LoginView):
     redirect_authenticated_user = True
 
     def post(self, request, *args, **kwargs):
-        if (cache.get(_clave_intentos(request), 0) >= INTENTOS_MAX
-                or cache.get(_clave_usuario(request), 0) >= INTENTOS_MAX * 2):
+        if not consumir({_clave_intentos(request): INTENTOS_MAX,
+                         _clave_usuario(request): INTENTOS_MAX * 2}, VENTANA_S):
             form = self.get_form()
             form.add_error(None, 'Demasiados intentos fallidos. Espera unos minutos y vuelve a probar.')
             return self.render_to_response(self.get_context_data(form=form), status=429)
         return super().post(request, *args, **kwargs)
 
-    def form_invalid(self, form):
-        clave = _clave_intentos(self.request)
-        cache.set(clave, cache.get(clave, 0) + 1, VENTANA_S)
-        clave_u = _clave_usuario(self.request)
-        cache.set(clave_u, cache.get(clave_u, 0) + 1, VENTANA_S)
-        return super().form_invalid(form)
-
     def form_valid(self, form):
-        cache.delete(_clave_intentos(self.request))
-        cache.delete(_clave_usuario(self.request))
+        liberar([_clave_intentos(self.request), _clave_usuario(self.request)])
         return super().form_valid(form)
 
 
@@ -146,7 +144,7 @@ def _sin_sesion():
 
 @require_http_methods(['GET', 'POST'])
 def guardadas(request):
-    """GET: lista (id y nombre). POST {nombre, datos}: crea o actualiza la jugada de ese nombre."""
+    """List saved plays or save one using its revision token when supplied."""
     if not request.user.is_authenticated:
         return _sin_sesion()
     if request.method == 'GET':
@@ -163,11 +161,53 @@ def guardadas(request):
     datos = validar_jugada(cuerpo.get('datos') if isinstance(cuerpo, dict) else None)
     if not nombre or datos is None:
         return JsonResponse({'error': 'La jugada no es válida.'}, status=400)
-    existente = request.user.jugadas.filter(nombre=nombre).first()
-    if existente is None and request.user.jugadas.count() >= MAX_JUGADAS:
+    jugadas_usuario = request.user.jugadas
+    existente = jugadas_usuario.filter(nombre=nombre).first()
+    if existente is None and jugadas_usuario.count() >= MAX_JUGADAS:
         return JsonResponse({'error': 'Has llegado al máximo de jugadas guardadas.'}, status=409)
-    obj, creada = Jugada.objects.update_or_create(usuario=request.user, nombre=nombre, defaults={'datos': datos})
-    return JsonResponse({'id': obj.id, 'nombre': obj.nombre, 'creada': creada}, status=201 if creada else 200)
+
+    if 'revision' not in cuerpo:
+        # Older clients omit the revision and retain their original upsert behavior.
+        obj, creada = jugadas_usuario.update_or_create(nombre=nombre, defaults={'datos': datos})
+        return _respuesta_jugada_guardada(obj, creada)
+
+    revision = cuerpo['revision']
+    if revision is not None and (not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision)):
+        return JsonResponse({'error': 'La revisión no es válida.'}, status=400)
+    if existente is None and revision is None:
+        obj, creada = jugadas_usuario.get_or_create(nombre=nombre, defaults={'datos': datos})
+        return _respuesta_jugada_guardada(obj, creada) if creada else _conflicto_jugada(obj)
+    if existente is None or revision != _revision_jugada(existente):
+        return _conflicto_jugada(existente)
+    ahora = timezone.now()
+    cambiadas = jugadas_usuario.filter(pk=existente.pk, actualizada=existente.actualizada).update(
+        datos=datos, actualizada=ahora,
+    )
+    if not cambiadas:
+        return _conflicto_jugada(jugadas_usuario.filter(nombre=nombre).first())
+    existente.datos, existente.actualizada = datos, ahora
+    return _respuesta_jugada_guardada(existente, False)
+
+
+def _revision_jugada(obj):
+    contenido = json.dumps([obj.pk, obj.actualizada.isoformat(), obj.datos], sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(contenido.encode('utf-8')).hexdigest()
+
+
+def _identidad_jugada(obj):
+    return {'id': obj.id, 'nombre': obj.nombre, 'revision': _revision_jugada(obj)}
+
+
+def _respuesta_jugada_guardada(obj, creada):
+    return JsonResponse({**_identidad_jugada(obj), 'creada': creada}, status=201 if creada else 200)
+
+
+def _conflicto_jugada(obj):
+    return JsonResponse({
+        'error': 'La jugada guardada ha cambiado.',
+        'codigo': 'conflicto_jugada',
+        'actual': _identidad_jugada(obj) if obj else None,
+    }, status=409)
 
 
 @require_http_methods(['GET', 'DELETE'])
@@ -180,4 +220,4 @@ def guardada(request, pk):
     if request.method == 'DELETE':
         obj.delete()
         return JsonResponse({'ok': True})
-    return JsonResponse({'id': obj.id, 'nombre': obj.nombre, 'datos': obj.datos})
+    return JsonResponse({**_identidad_jugada(obj), 'datos': obj.datos})

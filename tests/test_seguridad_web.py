@@ -49,6 +49,25 @@ def test_duracion_se_acota():
     assert entrada.limpiar_entrada_pdf({**BASE, "duracion": -5})[3] == 0
 
 
+@pytest.mark.parametrize("duracion", [float("nan"), float("inf"), float("-inf")])
+def test_pdf_rechaza_duracion_no_finita(duracion):
+    with pytest.raises(ValueError):
+        entrada.limpiar_entrada_pdf({**BASE, "duracion": duracion})
+
+
+@pytest.mark.parametrize("forma", ['width="0" height="200"', 'viewBox="0 0 0 200"',
+                                    'viewBox="0 0 10 nan"', 'viewBox="0 0 200 5001"'])
+def test_pdf_rechaza_dimensiones_invalidas(forma):
+    assert not entrada.svg_permitido(f'<svg {forma}><rect/></svg>')
+
+
+@pytest.mark.parametrize("dimensiones,salida", [
+    ((5000, 1), (900, 1)), ((1, 5000), (1, 900)), ((100, 50), (900, 450)), ((100, 100), (900, 900)),
+])
+def test_pdf_acota_ambos_lados(dimensiones, salida):
+    assert entrada.dimensiones_png(*dimensiones) == salida
+
+
 XXE = ('<?xml version="1.0"?><!DOCTYPE s [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
        '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="50"><text>&x;</text></svg>')
 IMAGEN = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">'

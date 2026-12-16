@@ -1,20 +1,18 @@
 # api/fichas_edicion.py
-"""Edición de las fichas de la biblioteca por el administrador (pestaña «Fichas»).
-
-Los cambios se escriben **directamente en `data/exercises.json`**. Como red de seguridad temporal (se apaga con las
-variables de abajo cuando ya no haga falta), antes de cada guardado se hace:
-  - una copia del fichero entero en `<CARPETA>/copias/` (se conservan las últimas COPIAS_MAX), y
-  - se guarda la versión anterior de esa ficha en `<CARPETA>/ficha_historial.json` (hasta HISTORIAL_MAX por ficha),
-    que es lo que usa «volver a la versión anterior».
-El fichero del servidor queda por delante de git: ver docs/administracion-fichas.md para traerlo al repositorio."""
+"""Card catalogue and edit history. See docs/administracion-fichas.md for migration."""
+from contextlib import closing, contextmanager
 import datetime
+import hashlib
 import json
 import os
+from pathlib import Path
+import sqlite3
 import threading
 
 CARPETA = os.environ.get("FICHAS_COPIAS_DIR", "/app/data/cambios")
 COPIAS_MAX = int(os.environ.get("FICHAS_COPIAS_MAX", "20"))           # 0 = no hacer copias del fichero
 HISTORIAL_MAX = int(os.environ.get("FICHAS_HISTORIAL_MAX", "10"))     # 0 = no guardar versiones (sin «volver atrás»)
+FICHAS_DB = os.environ.get("FICHAS_DB", "")
 
 # Lo que el administrador puede editar. El id no cambia nunca.
 CAMPOS_EDITABLES = (
@@ -30,9 +28,110 @@ CAMPOS_DIAGRAMA = ("diagrama", "diagramas", "sin_diagrama")
 _cerrojo = threading.Lock()
 
 
-def leer(ruta: str) -> list:
+class ConflictoFicha(Exception):
+    """The card changed or the editor did not provide its revision."""
+
+
+def revision(ficha: dict) -> str:
+    texto = json.dumps(ficha, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+
+
+def _comprobar_revision(ficha: dict, esperada: str | None) -> None:
+    if (FICHAS_DB or esperada is not None) and revision(ficha) != esperada:
+        raise ConflictoFicha(ficha["id"])
+
+
+def _leer_json(ruta: str) -> list:
     with open(ruta, encoding="utf-8") as f:
         return json.load(f)
+
+
+def leer(ruta: str) -> list:
+    if FICHAS_DB:
+        return _leer_sqlite()[0]
+    with _cerrojo:
+        return _leer_json(ruta)
+
+
+def _abrir_sqlite(ruta: str, mode: str) -> sqlite3.Connection:
+    return sqlite3.connect(f"{Path(ruta).resolve().as_uri()}?mode={mode}", uri=True)
+
+
+def _leer_snapshot(db: sqlite3.Connection) -> tuple[list, dict]:
+    fila = db.execute("SELECT fichas, historial FROM catalogo WHERE singleton = 1").fetchone()
+    if fila is None:
+        raise ValueError("Missing card catalogue")
+    return json.loads(fila[0]), json.loads(fila[1])
+
+
+def _leer_sqlite() -> tuple[list, dict]:
+    with closing(_abrir_sqlite(FICHAS_DB, "ro")) as db:
+        return _leer_snapshot(db)
+
+
+def _codificar(lista: list, historial: dict) -> tuple[str, str]:
+    return tuple(json.dumps(x, ensure_ascii=False, allow_nan=False) for x in (lista, historial))
+
+
+def importar_sqlite(ruta: str, lista: list, historial: dict) -> None:
+    """Initialise a new catalogue, preserving card order and every history entry."""
+    if not isinstance(lista, list) or not lista or not all(isinstance(f, dict) for f in lista):
+        raise ValueError("Expected a non-empty JSON list of cards")
+    ids = [f.get("id") for f in lista]
+    if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
+        raise ValueError("Missing or repeated card identifier")
+    if not isinstance(historial, dict):
+        raise ValueError("Expected a JSON history object")
+    for id_, versiones in historial.items():
+        if id_ not in ids or not isinstance(versiones, list) or any(
+                not isinstance(v, dict) or not isinstance(v.get("fecha"), str)
+                or not isinstance(v.get("ficha"), dict) or v["ficha"].get("id") != id_
+                for v in versiones):
+            raise ValueError(f"Invalid history for {id_!r}")
+    documentos = _codificar(lista, historial)
+    os.close(os.open(ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    try:
+        with closing(_abrir_sqlite(ruta, "rw")) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE catalogo (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), "
+                       "fichas TEXT NOT NULL, historial TEXT NOT NULL)")
+            db.execute("INSERT INTO catalogo VALUES (1, ?, ?)", documentos)
+            if _leer_snapshot(db) != (lista, historial):
+                raise ValueError("Catalogue changed during import")
+    except BaseException:
+        Path(ruta).unlink(missing_ok=True)
+        raise
+
+
+def exportar_sqlite(ruta: str) -> tuple[list, dict]:
+    with closing(_abrir_sqlite(ruta, "ro")) as db:
+        return _leer_snapshot(db)
+
+
+@contextmanager
+def _editar(ruta: str):
+    if FICHAS_DB:
+        with closing(_abrir_sqlite(FICHAS_DB, "rw")) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            lista, historial = _leer_snapshot(db)
+
+            def persistir():
+                db.execute("UPDATE catalogo SET fichas = ?, historial = ? WHERE singleton = 1",
+                           _codificar(lista, historial))
+
+            yield lista, historial, persistir
+    else:
+        with _cerrojo:
+            lista, historial = _leer_json(ruta), _leer_historial()
+
+            def persistir():
+                _instantanea(ruta)
+                _escribir_en_sitio(ruta, lista)
+                if historial or os.path.isfile(_ruta_historial()):
+                    _escribir_historial(historial)
+
+            yield lista, historial, persistir
 
 
 def combinar(viejo: dict, campos: dict) -> dict:
@@ -94,72 +193,76 @@ def _escribir_historial(historial: dict) -> None:
         json.dump(historial, f, ensure_ascii=False, indent=1)
 
 
-def ids_con_historial() -> list:
-    return [i for i, versiones in _leer_historial().items() if versiones]
+def estado(ruta: str) -> tuple[list, list]:
+    if FICHAS_DB:
+        lista, historial = _leer_sqlite()
+    else:
+        with _cerrojo:
+            lista, historial = _leer_json(ruta), _leer_historial()
+    return lista, [i for i, versiones in historial.items() if versiones]
 
 
-def guardar(ruta: str, ficha_id: str, campos: dict) -> dict | None:
-    """Escribe los cambios en exercises.json y devuelve la ficha resultante (None si la ficha no existe)."""
-    with _cerrojo:
-        lista = leer(ruta)
+def _anotar(historial: dict, vieja: dict, fecha: str) -> None:
+    if HISTORIAL_MAX > 0:
+        versiones = historial.setdefault(vieja["id"], [])
+        versiones.append({"fecha": fecha, "ficha": vieja})
+        historial[vieja["id"]] = versiones[-HISTORIAL_MAX:]
+
+
+def guardar(ruta: str, ficha_id: str, campos: dict, esperada: str | None = None,
+            *, base: list | None = None) -> dict | None:
+    with _editar(ruta) as (lista, historial, persistir):
+        if base is not None and lista != base:
+            raise ConflictoFicha(ficha_id)
         i = next((n for n, f in enumerate(lista) if f.get("id") == ficha_id), None)
         if i is None:
             return None
         viejo = lista[i]
+        _comprobar_revision(viejo, esperada)
         nueva = combinar(viejo, campos)
         if nueva == viejo:
             return nueva
-        _instantanea(ruta)
-        if HISTORIAL_MAX > 0:
-            historial = _leer_historial()
-            versiones = historial.setdefault(ficha_id, [])
-            versiones.append({"fecha": f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}", "ficha": viejo})
-            historial[ficha_id] = versiones[-HISTORIAL_MAX:]
-            _escribir_historial(historial)
+        _anotar(historial, viejo, f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}")
         lista[i] = nueva
-        _escribir_en_sitio(ruta, lista)
+        persistir()
         return nueva
 
 
-def guardar_lote(ruta: str, nuevas: dict) -> list:
-    """Escribe varias fichas (id → ficha completa, ya validada) con UNA sola copia del fichero y una sola escritura,
-    y una versión anterior en el historial de cada una (se pueden deshacer una a una). Devuelve los ids que cambiaron.
-    Una copia por ficha rotaría pronto las copias guardadas y se perdería la de antes de la operación."""
-    with _cerrojo:
-        lista = leer(ruta)
+def guardar_lote(ruta: str, nuevas: dict, esperadas: dict | None = None, *, base: list | None = None) -> list:
+    """Apply validated changes together, including all requested revision checks."""
+    with _editar(ruta) as (lista, historial, persistir):
+        if base is not None and lista != base:
+            raise ConflictoFicha("lote")
+        actuales = {f["id"]: f for f in lista}
+        esperadas = esperadas or {}
+        for id_ in nuevas.keys() | esperadas.keys():
+            ficha = actuales.get(id_)
+            if ficha is None:
+                raise ConflictoFicha(id_)
+            _comprobar_revision(ficha, esperadas.get(id_))
         cambios = [(n, f) for n, f in enumerate(lista) if f.get("id") in nuevas and nuevas[f["id"]] != f]
         if not cambios:
             return []
-        _instantanea(ruta)
-        if HISTORIAL_MAX > 0:
-            historial = _leer_historial()
-            fecha = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}"
-            for _, viejo in cambios:
-                versiones = historial.setdefault(viejo["id"], [])
-                versiones.append({"fecha": fecha, "ficha": viejo})
-                historial[viejo["id"]] = versiones[-HISTORIAL_MAX:]
-            _escribir_historial(historial)
+        fecha = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}"
         for n, viejo in cambios:
+            _anotar(historial, viejo, fecha)
             lista[n] = nuevas[viejo["id"]]
-        _escribir_en_sitio(ruta, lista)
+        persistir()
         return [viejo["id"] for _, viejo in cambios]
 
 
-def volver_atras(ruta: str, ficha_id: str) -> dict | None:
+def volver_atras(ruta: str, ficha_id: str, esperada: str | None = None) -> dict | None:
     """Devuelve la ficha a su versión anterior (la última guardada en el historial). None si no hay ninguna."""
-    with _cerrojo:
-        historial = _leer_historial()
-        versiones = historial.get(ficha_id) or []
-        if not versiones:
-            return None
-        lista = leer(ruta)
+    with _editar(ruta) as (lista, historial, persistir):
         i = next((n for n, f in enumerate(lista) if f.get("id") == ficha_id), None)
         if i is None:
             return None
+        _comprobar_revision(lista[i], esperada)
+        versiones = historial.get(ficha_id) or []
+        if not versiones:
+            return None
         anterior = versiones.pop()["ficha"]
-        _instantanea(ruta)
         lista[i] = anterior
-        _escribir_en_sitio(ruta, lista)
         historial[ficha_id] = versiones
-        _escribir_historial(historial)
+        persistir()
         return anterior

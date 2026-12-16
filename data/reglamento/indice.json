@@ -1,0 +1,26 @@
+{
+  "aragon/bases_competicion_aragon_2026_27.md": {
+    "estado": "provisional",
+    "temporada": "2026/2027",
+    "autoridad": "Federación Aragonesa de Baloncesto"
+  },
+  "aragon/normas_tecnicas_escolares_aragon.md": {
+    "estado": "historico",
+    "temporada": "2024/2025",
+    "autoridad": "Gobierno de Aragón y Federación Aragonesa de Baloncesto"
+  },
+  "general/reglamento_competicion_formacion_espana.md": {
+    "estado": "referencia",
+    "autoridad": "Federación Española de Baloncesto"
+  },
+  "general/reglamento_fiba_cambios_2026.md": {
+    "estado": "definitivo",
+    "desde": "2026-10-01",
+    "autoridad": "FIBA"
+  },
+  "general/reglamento_fiba_normas_clave.md": {
+    "estado": "definitivo",
+    "desde": "2026-10-01",
+    "autoridad": "FIBA"
+  }
+}

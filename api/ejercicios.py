@@ -1,10 +1,10 @@
 # api/ejercicios.py
 """Biblioteca de ejercicios: carga, filtrado por edad/objetivo y selección de los tres de la sesión."""
-import json
 import re
 import unicodedata
 
 from config import EDAD_A_CATEGORIA, EXERCISES_PATH
+from fichas_edicion import leer
 
 # ─── Ejercicios ──────────────────────────────────────────────────────────
 
@@ -25,8 +25,7 @@ COMPONENTES_ANALITICOS = {
 
 
 def cargar_ejercicios() -> list:
-    with open(EXERCISES_PATH, encoding="utf-8") as f:
-        return json.load(f)
+    return leer(EXERCISES_PATH)
 
 
 def _palabras_objetivo(objetivo: str) -> tuple[list[str], list[str]]:
@@ -49,7 +48,7 @@ def filtrar_ejercicios(ejercicios: list, edad: str, objetivo: str) -> list:
     palabras_obj, palabras_comp = _palabras_objetivo(objetivo)
 
     def texto_ej(ej):
-        tags = " ".join(ej.get("objetivos", {}).get("tacticos", []))
+        tags = _tags_busqueda(ej, objetivo)
         return f"{ej['nombre']} {ej.get('descripcion', '')} {tags}".lower()
 
     directos, analiticos, resto = [], [], []
@@ -300,6 +299,11 @@ def elegir_fichas(ejercicios: list, edad: str, objetivo: str, n: int, solo_direc
     pueden cubrir quedan a None: los propone la IA, marcados como tales. `solo_directas` (para medir, no
     para generar) exige que la palabra del propio objetivo aparezca en la ficha: no vale un fundamento asociado.
     `azar` (un `random.Random`) da variedad entre sesiones con los mismos parámetros; sin él es determinista."""
+    if pide_balance(objetivo):
+        return _plan_balance(ejercicios, edad, objetivo, n, solo_directas, azar)
+    temas = temas_del_objetivo(objetivo)
+    if len(temas) == 1 and temas[0] in ({"ataque contra zona"}, {"entradas con ambas manos"}):
+        return _plan_con_apoyos(ejercicios, edad, objetivo, n, solo_directas, azar, temas[0])
     relevantes = [e for e in filtrar_ejercicios(ejercicios, edad, objetivo)
                   if es_relevante(e, objetivo, con_asociados=not solo_directas)]
     pedidas = categorias_pedidas(objetivo)
@@ -319,9 +323,18 @@ def elegir_fichas(ejercicios: list, edad: str, objetivo: str, n: int, solo_direc
     # quedaría un hueco. Así una ficha de calentamiento asociada de lejos no desplaza a una ficha de la parte principal.
     # Si hay fichas de sobra que nombran el tema (nombre o tags), las que solo lo mencionan de pasada en la descripción
     # no compiten: una ficha de pase con una frase sobre defensa no debe abrir una sesión de defensa.
+    especificos = _objetivos_tacticos(objetivo)
+    if re.search(r"\bbloqueos? directos?\b", _sin_acentos(objetivo)) and "indirect" not in objetivo.lower():
+        relevantes = [e for e in relevantes if not re.search(
+            r"\b(?:bloqueos? indirectos?|cortinas?)\b", _sin_acentos(e["nombre"]))
+            or "bloqueo directo" in e["nombre"].lower()]
+    if especificos:
+        relevantes = [e for e in relevantes if not _saque_incompatible(e, especificos)]
     for e in relevantes:
         e["_tema"] = int(puntuacion_tema(e, objetivo))
-    centradas = [e for e in relevantes if puntuacion_tema(e, objetivo) >= 3]
+        if any(_centrada_en(e, {tema}) for tema in especificos):
+            e["_tema"] = max(e["_tema"], 3)
+    centradas = [e for e in relevantes if e["_tema"] >= 3]
     if sum(e.get("categoria") != "calentamiento" for e in centradas) >= n:
         relevantes = centradas
     principales = [e for e in relevantes
@@ -333,7 +346,14 @@ def elegir_fichas(ejercicios: list, edad: str, objetivo: str, n: int, solo_direc
         if sum(f is None for f in con_calentamientos) < sum(f is None for f in fichas):
             fichas = con_calentamientos
     fichas = _cubrir_temas(fichas, relevantes, principales, objetivo)
-    return _limitar_flojas(fichas, n, hay_centradas=any(e.get("_tema", 0) >= 3 for e in relevantes))
+    fichas = _limitar_flojas(fichas, n, hay_centradas=any(e.get("_tema", 0) >= 3 for e in relevantes))
+    if especificos and fichas and None not in fichas:
+        if any(not any(_centrada_en(f, {t}) for f in fichas) for t in especificos):
+            # Leave room for one explicit proposal without displacing another specific request.
+            libres = [i for i, f in enumerate(fichas) if not any(_centrada_en(f, {t}) for t in especificos)]
+            if libres:
+                fichas[min(libres, key=lambda i: fichas[i]["_tema"])] = None
+    return fichas
 
 
 # ─── Cobertura de los temas pedidos ──────────────────────────────────────
@@ -344,11 +364,153 @@ _PALABRAS_GENERO = {"tecnica", "tecnicas", "individual", "individuales", "fundam
 _SEPARADORES_DE_TEMA = re.compile(r"[,;:+/]|\s(?:y|e|con|ademas)\s", re.IGNORECASE)
 
 
+BALANCE = "balance defensivo"
+TECNICA = "técnica individual"
+_BALANCE = re.compile(
+    r"\b(?:balances?(?!\s+(?:corporal|de balon|del balon|ofensivo)\b)(?: defensivos?)?|repliegue(?:s)?(?: defensivos?)?|transicion(?:es)? defensivas?"
+    r"|volver a defender tras (?:perdida|tiro)|retorno defensivo)\b"
+)
+
+
+def pide_balance(objetivo: str) -> bool:
+    return bool(_BALANCE.search(_sin_acentos(objetivo)))
+
+
+def _resto_balance(objetivo):
+    limpio = _BALANCE.sub(" ", _sin_acentos(objetivo))
+    return re.sub(r"\b(?:una (?:sola )?canasta|media pista|medio campo|pista completa)\b", "", limpio).strip(" ,;")
+
+
+def _plan_balance(ejercicios, edad, objetivo, n, solo_directas, azar):
+    """Reserve a progression from individual work to transition and collective play."""
+    if not n:
+        return []
+    disponibles = [e for e in ejercicios if _es_de_la_edad(e, edad) and e.get("categoria") != "calentamiento"
+                   and not (espacio_pedido(objetivo) == "media_pista" and e.get("espacio") == "pista_completa")]
+    transicion = [f for f in disponibles if _centrada_en(f, {BALANCE})]
+    resto = _resto_balance(objetivo)
+    mixto = bool(temas_del_objetivo(resto) or _pide_tecnica_individual(resto))
+    cuota = max(1, n // 2) if mixto else n
+    if mixto:
+        cuota = min(cuota, max(1, len(transicion)))
+    if azar:
+        azar.shuffle(transicion)
+
+    def nivel(f):
+        a, d = _extraer_conteo_nc_m(f["nombre"]) or (1, 1)
+        return (a + d, int(a == d), f.get("carga_cognitiva", 0))
+
+    transicion.sort(key=nivel)
+    if len(transicion) > cuota:
+        # Preserve simple and applied tasks while allowing variety between them.
+        if cuota == 1:
+            transicion = [transicion[-1]]
+        else:
+            intermedias = transicion[1:-1]
+            if azar:
+                azar.shuffle(intermedias)
+            transicion = [transicion[0], *sorted(intermedias[:cuota-2], key=nivel), transicion[-1]]
+    plazas = n - cuota
+    otras = [f for f in disponibles if not _centrada_en(f, {BALANCE})]
+    iniciales = []
+    if plazas and _pide_tecnica_individual(resto) and not temas_del_objetivo(resto):
+        tecnicas = [f for f in otras if _centrada_en(f, {TECNICA})]
+        if azar:
+            azar.shuffle(tecnicas)
+        grupos = ({"manejo_balon", "bote"}, {"tecnica_individual"},
+                  {"finalizacion"}, {"ataque_individual"})
+        for grupo in grupos:
+            opciones = [f for f in tecnicas if f["subcategoria"] in grupo]
+            if opciones and len(iniciales) < plazas:
+                iniciales.append(min(opciones, key=lambda f: abs(f.get("carga_cognitiva", 2) - 2)))
+        iniciales.extend([f for f in tecnicas if f not in iniciales][:plazas-len(iniciales)])
+    elif plazas:
+        iniciales = elegir_fichas(otras, edad, resto, plazas, solo_directas, azar)
+    return iniciales + [None] * (n - len(iniciales) - len(transicion)) + transicion
+
+
+def _apoya_tema(ficha, tema):
+    nombre = _sin_acentos(ficha["nombre"])
+    if tema == {"entradas con ambas manos"}:
+        return bool(re.search(r"\b(?:tiro cercano|bote con (?:las dos|ambas) manos)\b", nombre))
+    if ficha.get("espacio") == "pista_completa" or ficha.get("categoria") != "juego_equipo":
+        return False
+    tags = _sin_acentos(" ".join(ficha.get("objetivos", {}).get("tacticos", [])))
+    if re.search(r"\b(?:contraataque|defensa en zona|defensa del?|defensa en inferioridad)\b", nombre + " " + tags):
+        return False
+    if re.search(r"\b(?:inversion(?:es)?|poste alto|cambio de lado|lado debil)\b", nombre + " " + tags):
+        return True
+    texto = _sin_acentos(ficha.get("descripcion", ""))
+    return "poste alto" in texto and "esquina" in texto and "espaciado" in tags
+
+
+def _plan_con_apoyos(ejercicios, edad, objetivo, n, solo_directas, azar, tema):
+    """Use prerequisites before the requested skill, never as evidence of coverage."""
+    directas, apoyos = [], []
+    media = espacio_pedido(objetivo) == "media_pista"
+    for f in ejercicios:
+        if not _es_de_la_edad(f, edad) or f.get("categoria") == "calentamiento":
+            continue
+        if media and f.get("espacio") == "pista_completa":
+            continue
+        if _centrada_en(f, tema):
+            directas.append(f)
+        elif not solo_directas and _apoya_tema(f, tema):
+            apoyos.append(f)
+    if azar:
+        azar.shuffle(apoyos)
+        azar.shuffle(directas)
+
+    def oposicion(f):
+        return _nivel_oposicion(f) if _extraer_conteo_nc_m(f["nombre"]) else 0
+
+    def orden_apoyo(f):
+        return ("bote con" not in f["nombre"].lower(), oposicion(f))
+
+    final = sorted(directas, key=oposicion)[:n] or [None]
+    inicio = sorted(apoyos, key=orden_apoyo)[:max(0, n - len(final))]
+    return (inicio + [None] * (n - len(inicio) - len(final)) + final)[:n]
+
+
+_OBJETIVOS_TACTICOS = {
+    "entradas con ambas manos": re.compile(r"\bentradas? (?:con (?:ambas|las dos) manos|por (?:ambos|los dos) lados)\b"),
+    "cambio de dirección": re.compile(r"\bcambios? de direccion\b"),
+    "saque de fondo": re.compile(r"\bsaques? (?:de|desde) (?:la linea de )?fondo\b"),
+    "saque de banda": re.compile(r"\bsaques? (?:de|desde) (?:la linea de )?banda\b"),
+    "ataque contra zona": re.compile(r"\b(?:ataque|atacar) (?:a|contra|frente a) (?:la )?(?:defensa )?zona(?:l)?\b"),
+}
+
+
+def _objetivos_tacticos(texto: str) -> list[str]:
+    limpio = _sin_acentos(texto).replace("_", " ")
+    return [tema for tema, patron in _OBJETIVOS_TACTICOS.items() if patron.search(limpio)]
+
+
+def _saque_incompatible(ficha: dict, pedidos: list[str]) -> bool:
+    saques = {"saque de fondo", "saque de banda"}
+    solicitados = saques.intersection(pedidos)
+    propios = saques.intersection(_objetivos_tacticos(ficha.get("nombre", "")))
+    return bool(solicitados and propios and propios.isdisjoint(solicitados))
+
+
 def temas_del_objetivo(objetivo: str) -> list[set[str]]:
     """Los temas distintos que pide el objetivo («bote y bomba sobre un pie» son dos), cada uno como conjunto de raíces.
     Las palabras de género («técnica individual») no cuentan como tema."""
+    if pide_balance(objetivo):
+        resto = _resto_balance(objetivo)
+        otros = temas_del_objetivo(resto)
+        if not otros and _pide_tecnica_individual(resto):
+            otros = [{TECNICA}]
+        return otros + [{BALANCE}]
     temas = []
-    for trozo in _SEPARADORES_DE_TEMA.split(_sin_acentos(objetivo)):
+    texto = re.sub(r"\bentradas? con (?:ambas|las dos) manos\b", "entradas por ambos lados", _sin_acentos(objetivo))
+    for trozo in _SEPARADORES_DE_TEMA.split(texto):
+        especificos = _objetivos_tacticos(trozo)
+        if especificos:
+            temas.extend({t} for t in especificos)
+            continue
+        if re.fullmatch(r"\s*(?:cinco|5) segundos?\s*", trozo):
+            continue
         raices = {_raiz(p) for p in _palabras_significativas(trozo) if p not in _PALABRAS_GENERO and p != "pies"}
         if raices:
             temas.append(raices | {_raiz(q) for r in raices for q in _EQUIVALENTES.get(r, ())})
@@ -358,9 +520,18 @@ def temas_del_objetivo(objetivo: str) -> list[set[str]]:
 def _centrada_en(ficha: dict, tema: set[str], estricta: bool = False) -> bool:
     """¿Trabaja la ficha el tema de verdad? Aparece en su nombre, tags (tácticos y técnicos) o subcategoría."""
     objetivos = ficha.get("objetivos", {})
+    if tema == {TECNICA}:
+        return ficha.get("subcategoria") in SUBCATEGORIAS_DE_TECNICA
+    if tema == {BALANCE}:
+        indicios = " ".join([ficha.get("nombre", ""), *objetivos.get("tacticos", [])])
+        return bool(re.search(r"\b(?:balance defensivo|transicion defensiva|repliegue|"
+                              r"volver rapido tras tirar)\b", _sin_acentos(indicios)))
     # estricta: solo el título, la subcategoría y los tags tácticos (de qué trata la ficha), sin sus fundamentos técnicos
     texto = _sin_acentos(" ".join([ficha.get("nombre", ""), ficha.get("subcategoria", "").replace("_", " "),
-                                   *objetivos.get("tacticos", []), *([] if estricta else objetivos.get("tecnicos", []))]))
+                                   *objetivos.get("tacticos", []), *objetivos.get("fisicos", []),
+                                   *([] if estricta else objetivos.get("tecnicos", []))]))
+    if len(tema) == 1 and (patron := _OBJETIVOS_TACTICOS.get(next(iter(tema)))):
+        return bool(patron.search(texto))
     return any(re.search(rf"(?<!\w){re.escape(r)}", texto) for r in tema)
 
 
@@ -377,11 +548,10 @@ def _cubrir_temas(fichas: list, relevantes: list, principales: list, objetivo: s
         return fichas
     fichas = list(fichas)
     n = len(fichas)
-    for _ in range(len(temas)):
-        pendientes = [t for t in temas if not any(f and _centrada_en(f, t) for f in fichas)]
-        if not pendientes:
-            break
-        tema = pendientes[0]
+    for tema in temas:
+        # A missing topic must not prevent coverage of later requests.
+        if any(f and _centrada_en(f, tema) for f in fichas):
+            continue
         usadas = {id(f) for f in fichas if f}
         candidatas = [e for e in principales + [r for r in relevantes if r not in principales]
                       if id(e) not in usadas and _centrada_en(e, tema)]
@@ -498,6 +668,7 @@ def construir_contexto_ejercicios(ejercicios: list, max_ejs: int = 10) -> str:
 
 # Palabras que aparecen en cualquier objetivo («trabajar el bote») y no indican tema.
 _PALABRAS_VACIAS = {
+    "principiante", "principiantes", "novato", "novatos", "novata", "novatas",
     "para", "como", "sobre", "desde", "entre", "hacia", "tras", "mediante", "trabajo",
     "trabajar", "trabajando", "sesion", "equipo", "ejercicio", "ejercicios", "jugadores",
     "mejorar", "entrenamiento", "ejercitar",
@@ -558,6 +729,21 @@ def _raices_del_objetivo(objetivo: str) -> set[str]:
     return raices
 
 
+def _tags_busqueda(ej, objetivo):
+    """Match physical skills and compound cues only when explicitly requested."""
+    objetivos = ej.get("objetivos", {})
+    texto = _sin_acentos(objetivo)
+    tags = list(objetivos.get("tacticos", []))
+    for fisico in objetivos.get("fisicos", []):
+        if _sin_acentos(fisico) in texto:
+            tags.append(fisico)
+    if "direccion" in texto:
+        cambio = _OBJETIVOS_TACTICOS["cambio de dirección"]
+        if cambio.search(texto) and any(cambio.search(_sin_acentos(t)) for t in objetivos.get("tecnicos", [])):
+            tags.append("cambio de dirección")
+    return " ".join(tags)
+
+
 def es_relevante(ej: dict, objetivo: str, con_asociados: bool = True) -> bool:
     """¿Encaja el ejercicio con el objetivo? Sí si alguna palabra significativa del objetivo
     (o un fundamento analítico asociado a él) aparece al inicio de una palabra del nombre, la
@@ -569,7 +755,7 @@ def es_relevante(ej: dict, objetivo: str, con_asociados: bool = True) -> bool:
             raices.update(_raiz(_sin_acentos(f)) for f in fundamentos)
     if not raices:
         return False
-    tags = " ".join(ej.get("objetivos", {}).get("tacticos", []))
+    tags = _tags_busqueda(ej, objetivo)
     texto = _sin_acentos(f"{ej.get('nombre', '')} {ej.get('descripcion', '')} {tags}")
     return any(re.search(rf"(?<!\w){re.escape(r)}", texto) for r in raices)
 
@@ -591,7 +777,7 @@ def puntuacion_tema(ej: dict, objetivo: str) -> float:
     # la categoría genérica («juego_equipo», «calentamiento») no dice de qué trata la ficha; la subcategoría sí
     categoria = ej.get("categoria", "")
     clase = f"{'' if categoria in CATEGORIAS_GENERICAS else categoria} {ej.get('subcategoria', '')}".replace("_", " ")
-    nombre_y_tags = _sin_acentos(f"{ej.get('nombre', '')} {' '.join(ej.get('objetivos', {}).get('tacticos', []))} {clase}")
+    nombre_y_tags = _sin_acentos(f"{ej.get('nombre', '')} {_tags_busqueda(ej, objetivo)} {clase}")
     tecnicos = _sin_acentos(" ".join(ej.get("objetivos", {}).get("tecnicos", [])))
     descripcion = _sin_acentos(ej.get("descripcion", ""))
     total = 0.0

@@ -154,12 +154,22 @@ def test_cabecera_sin_nombre_en_la_misma_linea_se_ignora():
 def test_nombre_entre_comillas_se_limpia():
     texto = 'Ejercicio 1: "Rueda de tiro"\nDuración: 10 min\nOrganización: Tiro desde el codo.\n'
     ejs = parsear_ejercicios_de_sesion(texto)
-    assert ejs == [{"nombre": "Rueda de tiro", "descripcion": "Tiro desde el codo."}]
+    assert ejs == [{"nombre": "Rueda de tiro", "descripcion": "Tiro desde el codo.", "bloque": "1"}]
 
 
 def test_sin_organizacion_descripcion_vacia():
     texto = "Ejercicio 1: Rueda de tiro\nDuración: 10 min\nPuntos clave:\n- Codo alineado.\n"
-    assert parsear_ejercicios_de_sesion(texto) == [{"nombre": "Rueda de tiro", "descripcion": ""}]
+    assert parsear_ejercicios_de_sesion(texto) == [{"nombre": "Rueda de tiro", "descripcion": "", "bloque": "1"}]
+
+
+def test_exercise_description_stops_at_following_section():
+    texto = (
+        "Ejercicio 2.2: Rueda de tiro\nOrganización: Tiro desde el codo.\n\n"
+        "**VUELTA A LA CALMA (5 min)**\nJuego: Tiro libre\n\n**Fundamentos**: equilibrio"
+    )
+    assert parsear_ejercicios_de_sesion(texto) == [
+        {"nombre": "Rueda de tiro", "descripcion": "Tiro desde el codo.", "bloque": "2.2"}
+    ]
 
 
 def test_texto_sin_ejercicios():

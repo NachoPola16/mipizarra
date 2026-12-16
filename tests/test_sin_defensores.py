@@ -1,6 +1,22 @@
 # tests/test_sin_defensores.py
 """Un ejercicio que el texto declara sin oposición no conserva los defensores que el modelo pequeño dibuja de más."""
-from diagramas import _sin_defensores_si_no_hay
+from diagramas import _sin_defensores_si_no_hay, nombre_sin_oposicion
+
+
+def test_reconciles_old_count_after_removing_defender():
+    name = "1c1 desde el 45° (sin defensor)"
+    description = "Avanza sin defensa. No hay defensa. Acaba sin presión defensiva."
+    assert nombre_sin_oposicion(name, description) == "1c0 desde el 45° (sin defensor)"
+    assert nombre_sin_oposicion(name, description + " Después con un defensor.") == name
+    assert nombre_sin_oposicion(name, "No hay defensor. Se acaba sin obstáculo defensivo.").startswith("1c0")
+    assert nombre_sin_oposicion(name, "Sin defensor. Luego se añade oposición.") == name
+    assert nombre_sin_oposicion("1c1", description) == "1c1"
+
+
+def test_mixed_progression_preserves_defense():
+    name = "Primero sin defensor y luego 2 contra 1"
+    assert nombre_sin_oposicion(name, "Empieza sin defensor") == name
+    assert _sin_defensores_si_no_hay(DIAGRAMA, name, "Empieza sin defensor") == DIAGRAMA
 
 DIAGRAMA = {
     "tipo": "media_pista",

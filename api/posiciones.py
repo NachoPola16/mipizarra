@@ -14,6 +14,8 @@ import difflib
 import re
 import unicodedata
 
+TIPOS_MARCA = ("escalera", "churro", "pivote")
+
 # Misma tabla que docs/coordenadas.md (si cambias una, cambia la otra; lo comprueba
 # tests/test_posiciones.py). Izquierda/derecha desde el atacante mirando al aro.
 POSICIONES_CANONICAS: dict[str, tuple[float, float]] = {

@@ -1,0 +1,7 @@
+**/__pycache__
+**/*.pyc
+**/.env*
+data
+tmp_arnes
+**/*.sqlite3*
+*.log

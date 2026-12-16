@@ -7,7 +7,6 @@
 <title>{% t "MiPizarra — Asistente de entrenamiento" %}</title>
 <meta name="description" content="{% t "Genera sesiones de entrenamiento de baloncesto y diagramas tácticos con IA local, a partir de la categoría, la duración y el objetivo del entrenamiento." %}">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#15120e">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="MiPizarra">
 <meta property="og:title" content="MiPizarra — Asistente de entrenamiento">
@@ -21,10 +20,7 @@
 <meta name="twitter:title" content="MiPizarra — Asistente de entrenamiento">
 <meta name="twitter:description" content="{% t "Genera sesiones de entrenamiento de baloncesto y diagramas tácticos con IA local." %}">
 <meta name="twitter:image" content="{{ request.scheme }}://{{ request.get_host }}{% static 'pizarra/brand/og-image.png' %}">
-<link rel="icon" type="image/svg+xml" href="{% static 'pizarra/brand/favicon.svg' %}">
-<link rel="alternate icon" href="{% static 'pizarra/brand/favicon.ico' %}">
-<link rel="apple-touch-icon" href="{% static 'pizarra/brand/apple-touch-icon.png' %}">
-<link rel="manifest" href="{% static 'pizarra/brand/site.webmanifest' %}">
+{% include 'pizarra/_pwa.html' %}
 <link rel="stylesheet" href="{% static 'pizarra/css/fonts.css' %}">
 <link rel="stylesheet" href="{% static 'pizarra/css/theme.css' %}">
 <style>
@@ -47,7 +43,7 @@ html, body {
 .brand em { font-style: normal; color: var(--accent); }
 .brand-mark { width: 26px; height: 26px; border-radius: 22%; flex-shrink: 0; transition: transform .3s cubic-bezier(.16,1,.3,1); }
 .brand:hover .brand-mark { transform: rotate(-8deg) scale(1.08); }
-.mode-tabs { display: flex; gap: .4rem; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 3px; }
+.mode-tabs { display: flex; flex-wrap: wrap; gap: .4rem; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 3px; }
 .mode-tab { display: inline-flex; align-items: center; gap: .45rem; padding: .4rem .9rem; font-size: .82rem; font-weight: 600; border: none; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; font-family: 'Inter', sans-serif; transition: color .15s; }
 .ambito-hint { font-size: .8rem; color: var(--muted); line-height: 1.5; max-width: 60ch; margin: -.2rem 0 1rem; }
 .ambito-hint:empty { display: none; }
@@ -299,7 +295,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .skip:focus { left: 0; }
 main:focus { outline: none; }
 </style>
-<script src="{% static 'pizarra/js/sw-registro.js' %}" defer></script>
 </head>
 <body>
 <a class="skip" href="#contenido">{% t "Saltar al contenido" %}</a>
@@ -321,6 +316,7 @@ main:focus { outline: none; }
         <button class="mode-tab active" data-mode="sesion" aria-pressed="true"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="9" rx="1.5"/><path d="M5 14h6M8 11.5V14M5 5.5h6M5 8h3.5"/></svg>{% t "Sesión" %}</button>
         <button class="mode-tab" data-mode="reglamento" aria-pressed="false"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5C6.7 2.7 5 2.5 2.5 2.5v9c2.5 0 4.2.2 5.5 1 1.3-.8 3-1 5.5-1v-9C11 2.5 9.3 2.7 8 3.5zM8 3.5v9"/></svg>{% t "Reglamento" %}</button>
         <a class="mode-tab mode-link" href="{% url 'jugadas' %}"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="11.5" r="1.6"/><circle cx="12" cy="4.5" r="1.6"/><path d="M5.4 10.6C7 8 9 6.5 10.6 5.3" stroke-dasharray="2 2"/></svg>{% t "Jugadas" %}</a>
+        <a class="mode-tab mode-link" href="{% url 'jugadas' %}?modo=ejercicio"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>{% t "Crear ejercicio" %}</a>
         {% if es_admin %}<a class="mode-tab mode-link" href="{% url 'fichas' %}"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2" width="11" height="12" rx="1.5"/><path d="M5 5.5h6M5 8h6M5 10.5h3.5"/></svg>{% t "Fichas" %}</a>{% endif %}
         {% if user.is_authenticated %}
         <form method="post" action="{% url 'salir' %}" class="form-salir">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button type="submit" class="mode-tab mode-link" aria-label="{% t "Cerrar sesión de" %} {{ user.get_username }}"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.500c.5-2.500 2.500-3.800 5-3.800s4.500 1.300 5 3.800"/></svg>{% t "Salir" %} ({{ user.get_username }})</button></form>
@@ -340,18 +336,18 @@ main:focus { outline: none; }
     <div id="form-sesion" class="prompt-section">
         <div class="center-heading">
             <h1 class="center-title">{% t "¿Qué quieres trabajar hoy?" %}</h1>
-            <div class="center-sub">{% t "Describe el objetivo y genera una sesión completa con ejercicios y diagramas tácticos." %}</div>
+            <div class="center-sub">{% t "Escribe tus pautas o deja el campo vacío para que MiPizarra elija un objetivo para el grupo." %}</div>
         </div>
 
         <div class="pill-row">
             <div class="dd" id="dd-edad" data-prefix="{% t "Categoría" %}">
                 <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false">
                     <svg class="dd-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1a5 5 0 1 0 0 10A5 5 0 0 0 8 1Z"/></svg>
-                    <span class="dd-label">{% t "Categoría: sin especificar" %}</span>
+                    <span class="dd-label">{% t "Categoría: U16 por defecto" %}</span>
                     <svg class="dd-caret" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>
                 </button>
                 <ul class="dd-list" role="listbox" aria-label="{% t "Categoría" %}">
-                    <li class="dd-opt selected" role="option" aria-selected="true" tabindex="-1" data-value="">{% t "Sin especificar" %}</li>
+                    <li class="dd-opt selected" role="option" aria-selected="true" tabindex="-1" data-value="">{% t "U16 por defecto" %}</li>
                     <li class="dd-opt" role="option" aria-selected="false" tabindex="-1" data-value="U8">{% t "Prebenjamín (U8)" %}</li>
                     <li class="dd-opt" role="option" aria-selected="false" tabindex="-1" data-value="U10">{% t "Benjamín (U10)" %}</li>
                     <li class="dd-opt" role="option" aria-selected="false" tabindex="-1" data-value="U12">{% t "Alevín (U12)" %}</li>
@@ -361,7 +357,7 @@ main:focus { outline: none; }
                     <li class="dd-opt" role="option" aria-selected="false" tabindex="-1" data-value="Senior">Senior</li>
                 </ul>
                 <select id="edad" class="dd-native" tabindex="-1" aria-hidden="true">
-                    <option value="">{% t "Sin especificar" %}</option>
+                    <option value="">{% t "U16 por defecto" %}</option>
                     <option value="U8">{% t "Prebenjamín (U8)" %}</option>
                     <option value="U10">{% t "Benjamín (U10)" %}</option>
                     <option value="U12">{% t "Alevín (U12)" %}</option>
@@ -374,11 +370,11 @@ main:focus { outline: none; }
             <div class="dd" id="dd-duracion" data-prefix="{% t "Duración" %}">
                 <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false">
                     <svg class="dd-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm.5 3v4.3l3 1.8-.5.9-3.5-2.1V4h1Z"/></svg>
-                    <span class="dd-label">{% t "Duración: flexible" %}</span>
+                    <span class="dd-label">{% t "Duración: 90 min por defecto" %}</span>
                     <svg class="dd-caret" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>
                 </button>
                 <ul class="dd-list" role="listbox" aria-label="{% t "Duración" %}">
-                    <li class="dd-opt selected" role="option" aria-selected="true" tabindex="-1" data-value="">{% t "Flexible" %}</li>
+                    <li class="dd-opt selected" role="option" aria-selected="true" tabindex="-1" data-value="">{% t "90 min por defecto" %}</li>
                     <li class="dd-opt" role="option" aria-selected="false" tabindex="-1" data-value="45">45 min</li>
                     <li class="dd-opt" role="option" aria-selected="false" tabindex="-1" data-value="60">60 min</li>
                     <li class="dd-opt" role="option" aria-selected="false" tabindex="-1" data-value="75">75 min</li>
@@ -387,7 +383,7 @@ main:focus { outline: none; }
                     <li class="dd-opt" role="option" aria-selected="false" tabindex="-1" data-value="120">120 min</li>
                 </ul>
                 <select id="duracion" class="dd-native" tabindex="-1" aria-hidden="true">
-                    <option value="">{% t "Flexible" %}</option>
+                    <option value="">{% t "90 min por defecto" %}</option>
                     <option value="45">45 min</option>
                     <option value="60">60 min</option>
                     <option value="75">75 min</option>
@@ -426,7 +422,7 @@ main:focus { outline: none; }
         </div>
 
         <div class="prompt-box">
-            <textarea id="objetivo" aria-label="{% t "Descripción del entrenamiento" %}" placeholder="{% t "Ej: Tiro en suspensión y defensa de bloqueo directo…" %}" rows="3"></textarea>
+            <textarea id="objetivo" aria-label="{% t "Descripción del entrenamiento" %}" placeholder="{% t "Opcional. Por ejemplo, tiro tras recepción y rebote." %}" rows="3"></textarea>
             <div class="prompt-actions">
                 <label class="diag-toggle"><input type="checkbox" id="gen-diagramas" checked> {% t "Generar diagramas" %}</label>
                 <button class="btn-send" id="btn-generar"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l1.5 4 4 1.5-4 1.5L8 12.8 6.5 8.8 2.5 7.3l4-1.5z"/></svg>{% t "Generar sesión" %}</button>
@@ -513,6 +509,7 @@ main:focus { outline: none; }
             <div class="listo-acciones">
                 <button type="button" class="btn-send" id="listo-ver">{% t "Ver en la web" %}</button>
                 <button type="button" class="btn-dl" id="listo-pdf">{% t "Descargar PDF" %}</button>
+                <button type="button" class="btn-dl" id="listo-pista">{% t "PDF de pista" %}</button>
             </div>
         </div>
     </div>
@@ -537,6 +534,7 @@ main:focus { outline: none; }
         <div class="downloads">
             <button class="btn-dl" id="btn-txt"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.8 7.5L8 10.7l3.2-3.2M3 13.5h10"/></svg>{% t "Descargar .txt" %}</button>
             <button class="btn-dl" id="btn-pdf"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.8h5l3 3v9.4H4z"/><path d="M9 1.8v3h3M6 8h4M6 10.5h4"/></svg><span class="btn-txt-pdf">{% t "Descargar PDF" %}</span></button>
+            <button type="button" class="btn-dl" id="btn-pista">{% t "PDF de pista" %}</button>
         </div>
 
         <div class="feedback">

@@ -707,9 +707,9 @@ def test_si_falla_el_ensamblado_se_conservan_los_avisos_ya_acumulados(sesion_fal
     def _roto(*args, **kwargs):
         raise RuntimeError("fallo simulado")
     monkeypatch.setattr(sesion, "_ensamblar", _roto)
-    r = sesion.generar_sesion("U12", 90, "bote")
-    assert r["texto"].startswith("**Error generando sesión**")
-    assert any("omitido" in a for a in r["avisos"])
+    with pytest.raises(RuntimeError, match="fallo simulado") as fallo:
+        sesion.generar_sesion("U12", 90, "bote")
+    assert any("omitido" in a for a in fallo.value.avisos)
 
 
 def test_los_ejercicios_propuestos_por_la_ia_siempre_llevan_aviso():

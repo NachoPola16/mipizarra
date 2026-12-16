@@ -1,34 +1,55 @@
 #!/usr/bin/env bash
-# Despliega MiPizarra en el CT 102 desde tu equipo (git pull en el servidor, reinicia la API y reconstruye el frontend).
-# Se niega a desplegar si el servidor tiene ediciones de fichas (pestaña «Fichas») sin subir a git: serían las únicas copias
-# del trabajo (ver docs/administracion-fichas.md). Uso:  bash tools/desplegar.sh
-# Antes de desplegar, sube tus commits (git push): el servidor hace `git pull --ff-only`.
-set -u
-SSH="${MIPIZARRA_SSH:-proxmox}"; CT="${MIPIZARRA_CT:-102}"; DIR="${MIPIZARRA_DIR:-/root/docker/mipizarra}"
+# Update the code, rebuild both app images and check the services in CT102.
+# Push the authorized commits before running: the server pulls with --ff-only.
+set -euo pipefail
+SSH="${MIPIZARRA_SSH:-proxmox}"
+CT="${MIPIZARRA_CT:-102}"
+DIR="${MIPIZARRA_DIR:-/root/docker/mipizarra}"
 
-en_servidor() { ssh "$SSH" "pct exec $CT -- bash -s" ; }
-
-estado=$(printf 'cd %s && git --git-dir=.git-datos --work-tree=. status --porcelain -- data/exercises.json </dev/null\n' "$DIR" | en_servidor)
-if [ -n "$estado" ]; then
-    cat <<MSG
-NO SE DESPLIEGA: el servidor tiene ediciones de fichas sin subir a git (data/exercises.json distinto del último commit del repo privado .git-datos).
-Tráelas primero (revisa el diff antes de subir):
-  ssh $SSH "pct exec $CT -- cat $DIR/data/exercises.json" > data/exercises.json
-  tools/gitd diff --stat data/exercises.json
-  tools/gitd add data/exercises.json && tools/gitd commit -m "fichas: ediciones hechas desde la pestaña Fichas" && tools/gitd push
-  ssh $SSH "pct exec $CT -- bash -c 'cd $DIR && git --git-dir=.git-datos --work-tree=. checkout -- data/exercises.json'"
-y vuelve a ejecutar este script. (Si esas fichas también cambiaron en git, mézclalas a mano.)
-MSG
+if [[ ! $CT =~ ^[0-9]+$ ]]; then
+    echo "MIPIZARRA_CT debe ser numérico." >&2
     exit 1
 fi
 
-en_servidor <<SCRIPT
-set -e
-cd $DIR
+{
+    printf 'DIR=%q\n' "$DIR"
+    cat <<'SCRIPT'
+set -euo pipefail
+cd -- "$DIR"
+
+if ! git --git-dir=.git-datos --work-tree=. ls-files --error-unmatch data/exercises.json >/dev/null ||
+   ! estado=$(git --git-dir=.git-datos --work-tree=. status --porcelain -- data/exercises.json); then
+    echo "No se pudo verificar el estado del catálogo privado. Despliegue cancelado." >&2
+    exit 1
+fi
+if [[ -n $estado ]]; then
+    echo "Hay cambios en las fichas del servidor. Tráelos primero siguiendo docs/administracion-fichas.md." >&2
+    exit 1
+fi
+
+docker compose config --quiet </dev/null
 git pull --ff-only </dev/null
-docker restart mipizarra-api </dev/null
-docker compose up -d --build frontend </dev/null
-sleep 8
-docker ps --format '{{.Names}} {{.Status}}' </dev/null | grep mipizarra
+docker compose config --quiet </dev/null
+docker compose build api frontend </dev/null
+docker compose run --rm --no-deps -T api python -c 'from main import disponibilidad; disponibilidad()' </dev/null
+docker compose up -d --wait --wait-timeout 60 ollama </dev/null
+docker compose up -d --no-deps --force-recreate --wait --wait-timeout 60 api frontend </dev/null
+
+comprobar_servicio() {
+    local servicio=$1 codigo=$2 intento
+    for ((intento=0; intento<30; intento++)); do
+        if docker compose exec -T "$servicio" python -c "$codigo" </dev/null >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "El servicio $servicio no responde tras el despliegue. Consulta docker compose logs $servicio." >&2
+    return 1
+}
+
+comprobar_servicio api 'import os, urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8090/interno/listo", headers={"X-Internal-Secret": os.environ["INTERNAL_SECRET"]}), timeout=3).close()'
+comprobar_servicio frontend 'import os, urllib.request; hosts = os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(); host = next((h.lstrip(".") for h in hosts if h != "*"), "127.0.0.1"); urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8000/sw.js", headers={"Host": host}), timeout=2).close()'
+docker compose ps </dev/null
 git log --oneline -1 </dev/null
 SCRIPT
+} | ssh -- "$SSH" "pct exec $CT -- bash -s"

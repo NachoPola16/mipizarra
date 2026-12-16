@@ -76,7 +76,7 @@ def guardar(request, ficha_id):
     url = f"{settings.API_URL}/admin/fichas/{ficha_id}"
     try:
         if request.method == 'DELETE':
-            resp = requests.delete(url, headers=_api_headers(request), timeout=TIMEOUT)
+            resp = requests.delete(url, params=request.GET.dict(), headers=_api_headers(request), timeout=TIMEOUT)
         else:
             if len(request.body) > 100_000:
                 return JsonResponse({'error': 'La ficha es demasiado grande.'}, status=413)

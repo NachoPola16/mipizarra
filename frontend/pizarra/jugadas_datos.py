@@ -3,7 +3,8 @@
 
 ANCHO, ALTO = 500, 470
 MAX_FASES, MAX_PIEZAS, MAX_FLECHAS, CURVA_MAX = 12, 30, 40, 0.8
-TIPOS_PIEZA = ('A', 'D', 'B', 'C')
+TIPOS_PIEZA = ('A', 'D', 'B', 'C', 'R')
+CAMPOS_EJERCICIO = {'objetivo': 160, 'grupo': 80, 'material': 200, 'organizacion': 1500, 'consigna': 400}
 TIPOS_FLECHA = ('pase', 'bote', 'corte', 'bloqueo')
 ETIQUETAS = ('num', 'letra')
 
@@ -59,6 +60,24 @@ def validar_jugada(datos):
         fases.append({'piezas': piezas, 'flechas': flechas})
     etiquetas = datos.get('etiquetas')
     salida = {'etiquetas': etiquetas if etiquetas in ETIQUETAS else 'num', 'fases': fases}
+    if 'ejercicio' in datos:
+        ficha = datos['ejercicio']
+        if not isinstance(ficha, dict):
+            return None
+        campos = {}
+        for campo, limite in CAMPOS_EJERCICIO.items():
+            valor = ficha.get(campo, '')
+            if not isinstance(valor, str) or len(valor) > limite:
+                return None
+            if valor.strip():
+                campos[campo] = valor.strip()
+        if 'minutos' in ficha:
+            minutos = ficha['minutos']
+            if type(minutos) is not int or not 1 <= minutos <= 180:
+                return None
+            campos['minutos'] = minutos
+        if campos:
+            salida['ejercicio'] = campos
     if datos.get('defensa') is True:
         salida['defensa'] = True       # jugada de defensa: la reproducción no acaba en tiro
     return salida

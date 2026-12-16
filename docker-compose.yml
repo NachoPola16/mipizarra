@@ -1,7 +1,7 @@
 services:
 
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.21
     container_name: mipizarra-ollama
     mem_limit: ${OLLAMA_MEM_LIMIT:-4g}
     # Reintenta tras una caída, pero pocas veces: con poca RAM un bucle de reinicios es peor que quedarse parado.
@@ -33,10 +33,6 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: "no"
-    ports:
-      # Por defecto solo en el propio equipo (la API no tiene usuarios: el secreto es la única barrera).
-      # En un servidor, pon BIND_IP=<ip de la LAN> en .env y MIPIZARRA_INTERNAL_SECRET (ver SECURITY.md).
-      - "${BIND_IP:-127.0.0.1}:8090:8090"
     volumes:
       # Solo lo que la API necesita: los PDF de terceros (data/pdfs) NO se montan, el sistema no puede verlos.
       # exercises.json se puede escribir: la pestaña «Fichas» del administrador guarda ahí sus cambios.
@@ -47,20 +43,17 @@ services:
       - ./data/sessions:/app/data/sessions
       # Red de seguridad de la edición de fichas: copias de exercises.json y versiones anteriores (fuera de git).
       - ./data/cambios:/app/data/cambios
-      - ./api:/app
-      - ./tools:/app/tools
-      - ./experimental:/app/experimental
+      - ./tools:/app/tools:ro
     environment:
       - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:4b-instruct}
       - OLLAMA_MODEL_SESION=${OLLAMA_MODEL_SESION:-qwen3:4b-instruct}
       - OLLAMA_MODEL_REGLAMENTO=${OLLAMA_MODEL_REGLAMENTO:-${OLLAMA_MODEL_SESION:-qwen3:4b-instruct}}
       - EMBED_MODEL=${EMBED_MODEL:-embeddinggemma:latest}
+      - FICHAS_DB=${FICHAS_DB:-}
       - EXERCISES_PATH=/app/data/exercises.json
       - CHROMA_DB_DIR=/app/data/chroma_db
-      # Si se setea, la API exige header X-Internal-Secret en cada request.
-      # NPM lo añade en la config Advanced del proxy host (ver SECURITY.md).
-      - INTERNAL_SECRET=${MIPIZARRA_INTERNAL_SECRET:-}
+      - INTERNAL_SECRET=${MIPIZARRA_INTERNAL_SECRET:?Set a private shared secret for Django and FastAPI}
     depends_on:
       - ollama
 
@@ -75,20 +68,23 @@ services:
     ports:
       - "${BIND_IP:-127.0.0.1}:8501:8000"
     environment:
+      - JUGADAS_PATH=/private/jugadas.json
       - API_URL=http://mipizarra-api:8090
       # Vacío = el frontend genera una clave aleatoria una vez y la guarda junto a la base de datos (volumen /data).
       - DJANGO_SECRET_KEY=${DJANGO_SECRET_KEY:-}
       - DJANGO_ALLOWED_HOSTS=${DJANGO_ALLOWED_HOSTS:-localhost 127.0.0.1} ${BIND_IP:-127.0.0.1}
       # El frontend llama a la API dentro de la misma red Docker; debe enviar el secret.
-      - INTERNAL_SECRET=${MIPIZARRA_INTERNAL_SECRET:-}
+      - INTERNAL_SECRET=${MIPIZARRA_INTERNAL_SECRET:?Set a private shared secret for Django and FastAPI}
       # Cuentas (jugadas guardadas): base de datos SQLite en el volumen de abajo. Con HTTPS delante, DJANGO_COOKIE_SECURE=True.
       - DJANGO_DB_PATH=/data/db.sqlite3
+      - DJANGO_TRUSTED_PROXIES=${DJANGO_TRUSTED_PROXIES:-}
       - DJANGO_COOKIE_SECURE=${DJANGO_COOKIE_SECURE:-False}
       - DJANGO_CSRF_TRUSTED_ORIGINS=${DJANGO_CSRF_TRUSTED_ORIGINS:-}
       # Cuenta administradora (pestaña Fichas y editor de la biblioteca de jugadas). Vacío = nadie es administrador.
       - JUGADAS_ADMIN=${JUGADAS_ADMIN:-}
     volumes:
       - ./data/frontend:/data
+      - ./frontend/pizarra/static/pizarra/data:/private:ro
     depends_on:
       - api
 

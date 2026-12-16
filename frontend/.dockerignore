@@ -1,0 +1,8 @@
+**/__pycache__
+**/*.pyc
+**/*.sqlite3*
+**/secret_key.txt
+**/jugadas.json
+**/.env*
+staticfiles
+*.log

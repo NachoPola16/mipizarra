@@ -41,7 +41,7 @@ GUION = textwrap.dedent('''
     r = c.get("/", **H)
     html = r.content.decode()
     assert '<html lang="en">' in html and "What do you want to work on today?" in html and "Generate session" in html
-    assert "Age group: any" in html and "Up to 10" in html and "Sign out" in html
+    assert "Age group: U16 by default" in html and "Duration: 90 min by default" in html and "Up to 10" in html and "Sign out" in html
     assert 'aria-current="true">EN<' in html and "?lang=es" in html
     assert "write the goal in Spanish" in html
     assert "Checking the rules" in html         # ...que sí está, con la traducción

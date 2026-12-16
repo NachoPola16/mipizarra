@@ -8,7 +8,9 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import threading
+import tempfile
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -25,6 +27,8 @@ from rag_engine import (
     listar_ambitos, normalizar_ambito,
 )
 from diagram_renderer import render_diagram, render_all_diagrams
+from cliente_modelo import FalloModelo
+from contexto import FalloRecuperacion, comprobar_indice
 import fichas_edicion
 import reemplazo_fichas
 from revision_mecanica import revisar as revisar_ficha
@@ -73,12 +77,13 @@ def parsear_ejercicios_de_sesion(texto: str) -> list:
     """Extrae nombre y organización de cada ejercicio del texto de sesión generado.
     Reconoce tanto 'Ejercicio N:' como 'Ejercicio N.1:' / 'Ejercicio N.2 (variante):'
     cuando un ejercicio largo se ha partido en base + variante."""
-    cab = r'Ejercicio \d+(?:\.\d+)?\s*(?:\([^)]*\))?\s*:'
+    cab = r'Ejercicio \d+(?:\.\d+)?\s*(?:\((?:variante de\s+\"[^\"\r\n]*\"|[^)\r\n]*)\))?\s*:'
     ejercicios = []
-    partes = re.split(rf'\n(?=\s*{cab})', texto)
+    seccion = r'(?:\*\*)?(?:PARTE PRINCIPAL|DESCANSO|VUELTA A LA CALMA|FUNDAMENTOS)(?=\s*(?:\(|\*\*|:|$))'
+    partes = re.split(rf'\n(?=[ \t]*(?:{cab}|{seccion}))', texto, flags=re.MULTILINE | re.IGNORECASE)
     for parte in partes:
         parte = parte.strip()
-        m_cab = re.match(cab, parte)
+        m_cab = re.match(cab, parte, re.IGNORECASE)
         if not m_cab:
             continue
         cabecera_completa = parte[:m_cab.end()]
@@ -112,7 +117,8 @@ def parsear_ejercicios_de_sesion(texto: str) -> list:
             cambio = m_cambio.group(1).strip().rstrip('.')
             desc = f"Cambio respecto al ejercicio base: {cambio}. {desc}".strip()
 
-        ejercicios.append({"nombre": nombre, "descripcion": desc})
+        numero = re.match(r'Ejercicio (\d+(?:\.\d+)?)', cabecera_completa, re.IGNORECASE)[1]
+        ejercicios.append({"nombre": nombre, "descripcion": desc, "bloque": numero})
     return ejercicios
 
 
@@ -208,10 +214,11 @@ Categoria = Annotated[
 
 
 class SesionRequest(BaseModel):
+    semilla: Optional[int] = Field(default=None, ge=0, le=2**32-1)
     categoria:         Categoria = None
     edad:              Edad = None
     duracion:         int  = Field(default=90, ge=MIN_DURACION, le=MAX_DURACION)
-    objetivo:          str  = Field(default="defensa", min_length=1, max_length=MAX_OBJETIVO_LEN)
+    objetivo:          str  = Field(default="", max_length=MAX_OBJETIVO_LEN)
     generar_diagramas: bool = True
     max_jugadores:     Optional[int] = Field(default=None, ge=2, le=40)   # solo fichas que se puedan hacer con tantos o menos
 
@@ -260,11 +267,9 @@ class FeedbackRequest(BaseModel):
         return v
 
 
-# Una sola generación a la vez (la GPU es una): las demás esperan aquí, no dentro de Ollama con su reloj corriendo,
-# y si no hay hueco en un tiempo razonable se contesta 503 con Retry-After. Los endpoints que usan el modelo son
-# síncronos a propósito: FastAPI los ejecuta en un hilo y el resto de la API (portada, ámbitos, fichas) sigue respondiendo.
+# Single GPU. Reject competing requests before they tie up the web workers.
 _GPU = threading.BoundedSemaphore(1)
-GPU_ESPERA_S = 90
+GPU_ESPERA_S = 0
 
 
 def _con_gpu(fn):
@@ -286,12 +291,22 @@ def root():
 
 
 def _base_ejercicios() -> list:
-    """exercises.json tal cual, sin los cambios del administrador."""
     try:
-        with open(EXERCISES_PATH, encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
+        return fichas_edicion.leer(EXERCISES_PATH)
+    except (OSError, sqlite3.Error, ValueError):
+        logger.exception("Card catalogue unavailable")
         raise HTTPException(status_code=503, detail="Biblioteca de ejercicios no disponible")
+
+
+@app.get("/interno/listo")
+def disponibilidad():
+    if not _base_ejercicios():
+        raise HTTPException(status_code=503, detail="Biblioteca vacía")
+    try:
+        comprobar_indice()
+    except FalloRecuperacion as exc:
+        raise HTTPException(status_code=503, detail="Índice no disponible") from exc
+    return {"status": "ok"}
 
 
 @app.get("/ejercicios")
@@ -305,13 +320,18 @@ def listar_ejercicios(request: Request, lang: str = "es"):
 
 # ── Administración de fichas ─────────────────────────────────────────────────
 # Solo las llama el frontend, que comprueba que la cuenta es la del administrador (la API no tiene usuarios: su única
-# barrera es el secreto interno). Los cambios se escriben en exercises.json (ver fichas_edicion.py).
+# barrera es el secreto interno). El almacenamiento está en fichas_edicion.py.
 ID_FICHA = re.compile(r"^ej_\d{3,}$")
 MAX_BYTES_FICHA = 80_000
 
 
 class FichaCambioRequest(BaseModel):
     ficha: dict
+    revision: str | None = Field(default=None, max_length=64)
+
+
+def _conflicto_ficha() -> HTTPException:
+    return HTTPException(status_code=409, detail="La biblioteca ha cambiado. Recarga la ficha o repite la vista previa.")
 
 
 def _marcar_sincronia_del_ingles(original: dict, candidata: dict, revisado: bool) -> None:
@@ -337,10 +357,15 @@ def _marcar_sincronia_del_ingles(original: dict, candidata: dict, revisado: bool
 @app.get("/admin/fichas")
 @limiter.limit("60/minute")
 def admin_listar_fichas(request: Request):
-    base = _base_ejercicios()
+    try:
+        base, modificadas = fichas_edicion.estado(EXERCISES_PATH)
+    except (OSError, sqlite3.Error, ValueError):
+        logger.exception("Card catalogue unavailable")
+        raise HTTPException(status_code=503, detail="Biblioteca de ejercicios no disponible")
     ids = {f.get("id") for f in base}
     # «modificadas»: las que tienen una versión anterior a la que volver (ver fichas_edicion.py)
-    return {"fichas": base, "modificadas": [i for i in fichas_edicion.ids_con_historial() if i in ids],
+    return {"fichas": base, "modificadas": [i for i in modificadas if i in ids],
+            "revisiones": {f["id"]: fichas_edicion.revision(f) for f in base},
             "desfasadas": [f["id"] for f in base if ingles_desfasado(f)]}      # español cambiado tras revisar el inglés
 
 
@@ -369,7 +394,7 @@ def _limpiar_campos_de_ficha(crudo: dict) -> dict:
     return campos
 
 
-_CLAVES_DIAGRAMA = {"tipo", "titulo", "jugadores_ataque", "jugadores_defensa", "balon_inicio", "movimientos", "conos"}
+_CLAVES_DIAGRAMA = {"tipo", "titulo", "jugadores_ataque", "jugadores_defensa", "balon_inicio", "movimientos", "conos", "marcas"}
 _CLAVES_MOVIMIENTO = {"de", "a", "a_pos", "tipo", "orden", "curva"}
 
 
@@ -390,10 +415,12 @@ def _sanear_diagrama(d):
             s[clave] = de_lista(clave, {"id", "x", "y", "rol"})
     if "conos" in s:
         s["conos"] = de_lista("conos", {"x", "y"})
+    if "marcas" in s:
+        s["marcas"] = de_lista("marcas", {"tipo", "x", "y", "color"})
     if "movimientos" in s:
         s["movimientos"] = de_lista("movimientos", _CLAVES_MOVIMIENTO)
     if isinstance(s.get("balon_inicio"), dict):
-        s["balon_inicio"] = {k: v for k, v in s["balon_inicio"].items() if k == "portador"}
+        s["balon_inicio"] = {k: v for k, v in s["balon_inicio"].items() if k in {"portador", "portadores", "por_jugador"}}
     if isinstance(s.get("titulo"), str):
         s["titulo"] = s["titulo"].strip()
         if not s["titulo"]:
@@ -429,6 +456,8 @@ def admin_guardar_ficha(request: Request, ficha_id: str, req: FichaCambioRequest
     original = next((f for f in base if f.get("id") == ficha_id), None)
     if original is None:
         raise HTTPException(status_code=404, detail="No existe esa ficha")
+    if (fichas_edicion.FICHAS_DB or req.revision is not None) and req.revision != fichas_edicion.revision(original):
+        raise _conflicto_ficha()
     campos = _limpiar_campos_de_ficha(req.ficha)
     problemas: list[str] = []
     if "sin_diagrama" in campos:
@@ -449,9 +478,14 @@ def admin_guardar_ficha(request: Request, ficha_id: str, req: FichaCambioRequest
         problemas.append("jugadores_minimos: entero entre 1 y 40")
     if problemas:
         return JSONResponse(status_code=422, content={"detail": "La ficha no es válida", "problemas": problemas})
-    guardada = fichas_edicion.guardar(EXERCISES_PATH, ficha_id, campos)
-    resultado = guardada if guardada is not None else candidata
-    return {"ok": True, "ficha": resultado, "desfasada": ingles_desfasado(resultado)}
+    try:
+        guardada = fichas_edicion.guardar(EXERCISES_PATH, ficha_id, campos, req.revision, base=base)
+    except fichas_edicion.ConflictoFicha as exc:
+        raise _conflicto_ficha() from exc
+    if guardada is None:
+        raise HTTPException(status_code=404, detail="No existe esa ficha")
+    return {"ok": True, "ficha": guardada, "revision": fichas_edicion.revision(guardada),
+            "desfasada": ingles_desfasado(guardada)}
 
 
 class DiagramaVistaRequest(BaseModel):
@@ -472,15 +506,19 @@ def admin_vista_diagrama(request: Request, req: DiagramaVistaRequest):
 
 @app.delete("/admin/fichas/{ficha_id}")
 @limiter.limit("60/minute")
-def admin_restaurar_ficha(request: Request, ficha_id: str):
+def admin_restaurar_ficha(request: Request, ficha_id: str, revision: str | None = None):
     if not ID_FICHA.match(ficha_id):
         raise HTTPException(status_code=400, detail="Identificador de ficha no válido")
     if not any(f.get("id") == ficha_id for f in _base_ejercicios()):
         raise HTTPException(status_code=404, detail="No existe esa ficha")
-    anterior = fichas_edicion.volver_atras(EXERCISES_PATH, ficha_id)
+    try:
+        anterior = fichas_edicion.volver_atras(EXERCISES_PATH, ficha_id, revision)
+    except fichas_edicion.ConflictoFicha as exc:
+        raise _conflicto_ficha() from exc
     if anterior is None:
         raise HTTPException(status_code=404, detail="Esa ficha no tiene una versión anterior")
-    return {"ok": True, "ficha": anterior, "desfasada": ingles_desfasado(anterior)}
+    return {"ok": True, "ficha": anterior, "revision": fichas_edicion.revision(anterior),
+            "desfasada": ingles_desfasado(anterior)}
 
 
 @app.post("/admin/fichas/{ficha_id}/avisos")
@@ -513,6 +551,7 @@ class ReemplazoRequest(BaseModel):
     mayusculas: bool = False
     aplicar: bool = False
     ids: Optional[list[str]] = None      # al aplicar: solo estas fichas (las que el administrador dejó marcadas)
+    revisiones: dict[str, str] | None = None
 
 
 @app.post("/admin/reemplazar")
@@ -528,6 +567,10 @@ def admin_reemplazar(request: Request, req: ReemplazoRequest):
         raise HTTPException(status_code=400, detail="Identificador de ficha no válido")
     base = _base_ejercicios()
     elegidas = set(req.ids) if req.ids is not None else None
+    if req.aplicar and (fichas_edicion.FICHAS_DB or req.revisiones is not None):
+        actuales = {f["id"]: fichas_edicion.revision(f) for f in base if f["id"] in elegidas}
+        if elegidas != actuales.keys() or actuales != req.revisiones:
+            raise _conflicto_ficha()
     encontradas = []
     try:
         for f in base:
@@ -538,7 +581,8 @@ def admin_reemplazar(request: Request, req: ReemplazoRequest):
                 encontradas.append((f, nueva, cambios))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    resumen = [{"id": f["id"], "nombre": f.get("nombre", ""), "cambios": cambios} for f, _, cambios in encontradas]
+    resumen = [{"id": f["id"], "nombre": f.get("nombre", ""), "cambios": cambios,
+                "revision": fichas_edicion.revision(f)} for f, _, cambios in encontradas]
     if not req.aplicar:
         return {"fichas": resumen, "total_cambios": sum(len(r["cambios"]) for r in resumen)}
     omitidas, validas = [], {}
@@ -553,7 +597,10 @@ def admin_reemplazar(request: Request, req: ReemplazoRequest):
             omitidas.append({"id": f["id"], "problemas": problemas})
         else:
             validas[f["id"]] = nueva
-    guardadas = fichas_edicion.guardar_lote(EXERCISES_PATH, validas)
+    try:
+        guardadas = fichas_edicion.guardar_lote(EXERCISES_PATH, validas, req.revisiones, base=base)
+    except fichas_edicion.ConflictoFicha as exc:
+        raise _conflicto_ficha() from exc
     return {"ok": True, "guardadas": guardadas, "omitidas": omitidas}
 
 
@@ -568,45 +615,51 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
     else:
         edad = "U16"
 
-    logger.info(f"Generando sesión: edad={edad}, duracion={req.duracion}, objetivo={req.objetivo[:60]}")
+    logger.info(f"Generando sesión: edad={edad}, duracion={req.duracion}")
 
     try:
         resultado = generar_sesion(edad=edad, duracion=req.duracion, objetivo=req.objetivo,
-                                  max_jugadores=req.max_jugadores)
+                                  max_jugadores=req.max_jugadores, semilla=req.semilla)
+    except FalloModelo as exc:
+        raise HTTPException(status_code=exc.estado, detail=str(exc)) from exc
     except Exception:
         logger.exception("Error en generar_sesion")
         raise HTTPException(status_code=500, detail="No se pudo generar la sesión")
 
     diagramas = []
     if req.generar_diagramas:
-        ejercicios_del_texto = parsear_ejercicios_de_sesion(resultado["texto"])
+        partes = resultado.get("bloques")
+        if partes is None:
+            ejercicios_del_texto = parsear_ejercicios_de_sesion(resultado["texto"])
+        else:
+            ejercicios_del_texto = []
+            for parte in partes:
+                if parte.tipo not in ("ejercicio", "variante"):
+                    continue
+                # Only extract free-form instructions. Identity never comes from a title match.
+                detalle = parsear_ejercicios_de_sesion(parte.texto) if not parte.ficha_id or parte.tipo == "variante" else []
+                ejercicios_del_texto.append({"bloque": parte.bloque, "nombre": parte.nombre,
+                                            "ficha_id": parte.ficha_id, "variante": parte.tipo == "variante",
+                                            "descripcion": detalle[0]["descripcion"] if detalle else ""})
         ejercicios_db = resultado.get("ejercicios_usados", [])
 
         ejercicios_con_descripcion = []
-        # Hasta 12: la parte principal tiene hasta 6 ejercicios y cada uno puede venir partido en
-        # base + variante (N.1/N.2) cuando la ficha trae progresión y la duración supera lo que
-        # esa edad aguanta.
-        # La base usa el diagrama guardado de la ficha; la variante (mismo nombre,
-        # segunda aparición) describe un cambio distinto, así que genera el suyo
-        # propio en vez de repetir el mismo diagrama dos veces.
         ids_ya_usados = set()
-        for i, ej_texto in enumerate(ejercicios_del_texto[:12]):
-            # Si el nombre que puso el modelo no coincide (ni de lejos) con ningún
-            # ejercicio de la biblioteca, NO caer a "el i-ésimo de la lista" — eso
-            # asignaba el diagrama de un ejercicio de biblioteca totalmente distinto
-            # (p.ej. uno con conos y defensor) a un ejercicio inventado sin relación.
-            # Mejor tratarlo como "sin ficha" y que se genere uno propio a partir de
-            # la descripción real más abajo.
-            ej_db = next(
-                (e for e in ejercicios_db if e.get("nombre", "").lower() in ej_texto["nombre"].lower()
-                 or ej_texto["nombre"].lower() in e.get("nombre", "").lower()),
-                {}
-            )
-            es_variante = ej_db.get("id") and ej_db.get("id") in ids_ya_usados
+        por_id = {e["id"]: e for e in ejercicios_db if e.get("id")}
+        for i, ej_texto in enumerate(ejercicios_del_texto[:14]):
+            if partes is not None:
+                ej_db = por_id.get(ej_texto["ficha_id"], {})
+                es_variante = ej_texto["variante"]
+            else:
+                ej_db = next((e for e in ejercicios_db if e.get("nombre") and
+                              (e["nombre"].lower() in ej_texto["nombre"].lower()
+                               or ej_texto["nombre"].lower() in e["nombre"].lower())), {})
+                es_variante = ej_db.get("id") in ids_ya_usados
             if ej_db.get("id"):
                 ids_ya_usados.add(ej_db["id"])
 
             ejercicios_con_descripcion.append({
+                "bloque":      ej_texto["bloque"],
                 "nombre":      ej_texto["nombre"],
                 "descripcion": ej_texto["descripcion"] or ("" if es_variante else ej_db.get("descripcion", "")),
                 "diagrama":    None if es_variante else ej_db.get("diagrama"),
@@ -620,7 +673,7 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
                 "origen":      "biblioteca" if (ej_db.get("diagrama") or ej_db.get("diagramas")) and not es_variante else None,
             })
 
-        if not ejercicios_con_descripcion:
+        if partes is None and not ejercicios_con_descripcion:
             ejercicios_con_descripcion = ejercicios_db[:4]
 
         # Calentamiento y vuelta a la calma son juegos inventados por el modelo, sin
@@ -633,6 +686,7 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
             if ficha_cal:
                 # Calentamiento de la biblioteca: lleva su propio diagrama (o es juego libre, sin diagrama).
                 ejercicios_con_descripcion.append({
+                    "bloque":       momento,
                     "nombre":       extra["nombre"],
                     "descripcion":  extra["descripcion"],
                     "diagrama":     ficha_cal.get("diagrama"),
@@ -645,6 +699,7 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
                 continue
             de_plantilla = plantilla_para_texto(momento, f"{extra['nombre']} {extra['descripcion']}")
             ejercicios_con_descripcion.append({
+                "bloque":      momento,
                 "nombre":      extra["nombre"],
                 "descripcion": extra["descripcion"],
                 "diagrama":    de_plantilla,
@@ -658,6 +713,9 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
         for idx, ej in enumerate(ejercicios_con_descripcion):
             nombre = ej.get("nombre", f"Ejercicio {idx+1}")
             desc   = ej.get("descripcion", "")
+            identidad = {"id": ej.get("id", f"ej_{idx}"), "nombre": nombre}
+            if ej.get("bloque"):
+                identidad["bloque"] = ej["bloque"]
 
             FULL_COURT = ["transición", "contraataque", "campo a campo", "pista completa",
                           "continuo", "salida rápida", "fastbreak", "2c1", "3c2", "2 contra 1",
@@ -668,17 +726,15 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
                 try:
                     for d in render_all_diagrams(ej, edad=edad):
                         diagramas.append({
-                            "id":     ej.get("id", f"ej_{idx}"),
-                            "nombre": nombre,
+                            **identidad,
                             "titulo": d["titulo"],
                             "origen": ej.get("origen") or "biblioteca",
                             "svg":    d["svg"],
                         })
                 except Exception:
-                    logger.exception(f"Error renderizando diagramas de '{nombre}'")
+                    logger.exception("Error renderizando diagramas")
                     diagramas.append({
-                        "id":     ej.get("id", f"ej_{idx}"),
-                        "nombre": nombre,
+                        **identidad,
                         "titulo": "",
                         "origen": "no_disponible",
                         "svg":    _svg_diagrama_no_disponible(),
@@ -688,8 +744,7 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
             # Ficha marcada «sin_diagrama» (juego libre): recuadro neutro, no se intenta dibujar.
             if ej.get("sin_diagrama") and not ej.get("diagrama"):
                 diagramas.append({
-                    "id":     ej.get("id", f"ej_{idx}"),
-                    "nombre": nombre,
+                    **identidad,
                     "titulo": "",
                     "origen": "sin_diagrama",
                     "svg":    _svg_sin_diagrama(),
@@ -702,7 +757,7 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
             if not diagrama_data:
                 origen = "modelo"
                 texto_para_diagrama = desc if desc else nombre
-                logger.info(f"→ Generando diagrama automático para: {nombre}")
+                logger.info("Generando diagrama automático")
                 diagrama_data = generar_coordenadas_ejercicio(texto_para_diagrama, nombre)
 
             if diagrama_data:
@@ -714,20 +769,18 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
                 try:
                     svg = render_diagram(diagrama_data, edad=edad)
                 except Exception:
-                    logger.exception(f"Error renderizando diagrama de '{nombre}'")
+                    logger.exception("Error renderizando diagrama")
                     svg = _svg_diagrama_no_disponible()
                 diagramas.append({
-                    "id":     ej.get("id", f"ej_{idx}"),
-                    "nombre": nombre,
+                    **identidad,
                     "titulo": "",
                     "origen": origen if "no disponible" not in svg[:300] else "no_disponible",
                     "svg":    svg,
                 })
             else:
-                logger.warning(f"  ✗ No se pudo generar diagrama para '{nombre}', se muestra aviso")
+                logger.warning("No se pudo generar diagrama, se muestra aviso")
                 diagramas.append({
-                    "id":     ej.get("id", f"ej_{idx}"),
-                    "nombre": nombre,
+                    **identidad,
                     "titulo": "",
                     "origen": "no_disponible",
                     "svg":    _svg_diagrama_no_disponible(),
@@ -735,12 +788,18 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
 
         logger.info(f"Total diagramas generados: {len(diagramas)}")
 
+    objetivo = req.objetivo if req.objetivo.strip() else resultado.get("objetivo", "")
     return {
         "sesion":    resultado["texto"],
+        "bloques": resultado.get("bloques"),
+        "semilla": resultado.get("semilla"),
+        "redaccion_modelo": resultado.get("redaccion_modelo", True),
+        "cobertura_min": resultado.get("cobertura_min", {}),
         "duracion":  req.duracion,
         "edad":      edad,
-        "objetivo":  req.objetivo,
-        "objetivo_resumen": resumir_objetivo(req.objetivo),
+        "objetivo": objetivo,
+        "objetivo_automatico": not req.objetivo.strip(),
+        "objetivo_resumen": resumir_objetivo(objetivo),
         "diagramas": diagramas,
         "teoria_usada": resultado.get("teoria_usada", False),
         "avisos":    resultado.get("avisos", []),
@@ -762,14 +821,19 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
 def generar_ejercicio(request: Request, req: EjercicioRequest):
     """Modo 2: genera un único ejercicio con diagrama."""
     edad = req.edad or (CATEGORIA_A_EDAD.get(req.categoria, "U16") if req.categoria else "U16")
-    logger.info(f"Generando ejercicio: edad={edad}, objetivo={req.objetivo[:60]}")
+    logger.info(f"Generando ejercicio: edad={edad}")
     try:
         resultado = generar_ejercicio_unico(
             edad=edad, objetivo=req.objetivo, descripcion=req.descripcion or ""
         )
+    except FalloModelo as exc:
+        raise HTTPException(status_code=exc.estado, detail=str(exc)) from exc
     except Exception:
         logger.exception("Error en generar_ejercicio_unico")
         raise HTTPException(status_code=500, detail="No se pudo generar el ejercicio")
+
+    if not resultado:
+        raise HTTPException(status_code=502, detail="No se pudo generar un ejercicio válido")
 
     svgs = []
     if resultado.get("diagrama") or resultado.get("diagramas"):
@@ -789,19 +853,21 @@ def corregir_ejercicio(request: Request, req: RepromptRequest):
     """Regenera un ejercicio ya existente de una sesión aplicando una corrección
     pedida por el entrenador (texto y/o diagrama), sin tocar el resto de la sesión."""
     edad = req.edad or (CATEGORIA_A_EDAD.get(req.categoria, "U16") if req.categoria else "U16")
-    logger.info(f"Reprompt ejercicio: edad={edad}, nombre={req.nombre[:60]}, instruccion={req.instruccion[:80]}")
+    logger.info(f"Reprompt ejercicio: edad={edad}")
     try:
         resultado = reprompt_ejercicio(
             edad=edad, objetivo=req.objetivo, nombre=req.nombre,
             descripcion=req.descripcion, instruccion=req.instruccion,
             es_calentamiento=req.es_calentamiento,
         )
+    except FalloModelo as exc:
+        raise HTTPException(status_code=exc.estado, detail=str(exc)) from exc
     except Exception:
         logger.exception("Error en reprompt_ejercicio")
         raise HTTPException(status_code=500, detail="No se pudo corregir el ejercicio")
 
     if not resultado:
-        raise HTTPException(status_code=500, detail="No se pudo corregir el ejercicio")
+        raise HTTPException(status_code=502, detail="No se pudo corregir el ejercicio")
 
     svgs = []
     if resultado.get("diagrama") or resultado.get("diagramas"):
@@ -820,9 +886,13 @@ def corregir_ejercicio(request: Request, req: RepromptRequest):
 def consulta_reglamento(request: Request, req: ReglamentoRequest):
     """Modo 3: responde dudas de reglamento y fundamentos técnicos."""
     ambito = normalizar_ambito(req.ambito)
-    logger.info(f"Consulta reglamento [{ambito}]: {req.pregunta[:80]}")
+    logger.info(f"Consulta reglamento [{ambito}]")
     try:
         respuesta = responder_duda_reglamento(req.pregunta, ambito)
+    except FalloRecuperacion as exc:
+        raise HTTPException(status_code=503, detail="No se pudo consultar la biblioteca documental") from exc
+    except FalloModelo as exc:
+        raise HTTPException(status_code=exc.estado, detail=str(exc)) from exc
     except Exception:
         logger.exception("Error en responder_duda_reglamento")
         raise HTTPException(status_code=500, detail="No se pudo responder la consulta")
@@ -854,8 +924,16 @@ async def guardar_feedback(request: Request, feedback: FeedbackRequest):
     if os.path.commonpath([os.path.realpath(filepath), os.path.realpath(FEEDBACK_DIR)]) != os.path.realpath(FEEDBACK_DIR):
         raise HTTPException(status_code=400, detail="Ruta inválida")
 
-    with open(filepath, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    fd, temporal = tempfile.mkstemp(dir=FEEDBACK_DIR, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporal, filepath)
+    finally:
+        if os.path.exists(temporal):
+            os.unlink(temporal)
     return {"status": "ok", "saved_to": os.path.basename(filepath)}
 
 

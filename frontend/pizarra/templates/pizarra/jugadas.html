@@ -6,10 +6,7 @@
 <title>Pizarra de jugadas — MiPizarra</title>
 <meta name="description" content="Pizarra de jugadas de baloncesto: dibuja por fases, reproduce con las flechas trazándose en directo y exporta a imagen, PDF o archivo.">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#15120e">
-<link rel="icon" type="image/svg+xml" href="{% static 'pizarra/brand/favicon.svg' %}">
-<link rel="alternate icon" href="{% static 'pizarra/brand/favicon.ico' %}">
-<link rel="apple-touch-icon" href="{% static 'pizarra/brand/apple-touch-icon.png' %}">
+{% include 'pizarra/_pwa.html' %}
 <link rel="stylesheet" href="{% static 'pizarra/css/fonts.css' %}">
 <link rel="stylesheet" href="{% static 'pizarra/css/theme.css' %}">
 <link rel="stylesheet" href="{% static 'pizarra/css/jugadas.css' %}">
@@ -19,8 +16,9 @@
 {% include 'pizarra/_cabecera.html' with seccion='jugadas' %}
 
 <main id="contenido">
-    <h1>Pizarra de jugadas</h1>
-    <p class="sub">Dibuja una jugada fase a fase, reprodúcela viendo cómo se trazan las flechas y los jugadores las siguen, y llévatela en imagen, PDF o archivo. {% if usuario %}Lo que guardes queda en tu cuenta.{% else %}Todo se queda en tu navegador.{% endif %}</p>
+    <h1 id="titulo-editor">Pizarra de jugadas</h1>
+    <p class="sub" id="intro-editor">Dibuja una jugada fase a fase, reprodúcela viendo cómo se trazan las flechas y los jugadores las siguen, y llévatela en imagen, PDF o archivo. {% if usuario %}Lo que guardes queda en tu cuenta.{% else %}Todo se queda en tu navegador.{% endif %}</p>
+    <p class="atajos-ejercicio" hidden><a href="#editor-ficha">Completar ficha</a><a href="#plantillas">Elegir plantilla</a></p>
     <ol class="pasos" aria-label="Cómo se usa">
         <li><strong>Coloca</strong> atacantes, defensores y balón.</li>
         <li><strong>Dibuja</strong> pases, botes, cortes y bloqueos arrastrando desde cada jugador.</li>
@@ -37,6 +35,7 @@
                     <button type="button" data-herr="D" aria-pressed="false" data-ayuda="Toca la pista para colocar un defensor (hasta cinco).">Defensor</button>
                     <button type="button" data-herr="B" aria-pressed="false" data-ayuda="Toca la pista para colocar el balón.">Balón</button>
                     <button type="button" data-herr="C" aria-pressed="false" data-ayuda="Toca la pista para colocar un cono.">Cono</button>
+                    <button type="button" data-herr="R" aria-pressed="false" data-ayuda="Toca la pista para colocar un aro de suelo.">Aro</button>
                 </fieldset>
                 <fieldset class="grupo"><legend>Flechas</legend>
                     <button type="button" data-herr="pase" aria-pressed="false" data-ayuda="Pase (línea discontinua): arrastra desde quien pasa hasta quien recibe. Con teclado: Enter sobre la pieza, flechas o números 1 a 5, Enter.">Pase</button>
@@ -58,7 +57,7 @@
             </div>
             <p id="ayuda-herr" aria-live="off">Arrastra una pieza para moverla. Con el teclado: Tab hasta la pieza y flechas (Mayús mueve más).</p>
 
-            <svg id="pista" viewBox="-10 -10 520 490" role="application" aria-label="Pista de medio campo. Tab para pasar de una pieza a otra; flechas para moverla; Suprimir para borrarla." tabindex="-1" xmlns="http://www.w3.org/2000/svg"></svg>
+            <svg id="pista" role="application" aria-label="Pista de medio campo. Tab para pasar de una pieza a otra; flechas para moverla; Suprimir para borrarla." tabindex="-1" xmlns="http://www.w3.org/2000/svg"></svg>
 
             <div class="barra" style="margin-top:.7rem;">
                 <fieldset class="grupo"><legend>Fases</legend>
@@ -91,9 +90,25 @@
 
         <aside class="lateral" aria-label="Opciones">
             <div class="caja">
-                <h2>Jugada</h2>
+                <h2 id="editor-ficha">Jugada o ejercicio</h2>
                 <label for="nombre">Nombre</label>
                 <input type="text" id="nombre" maxlength="80" autocomplete="off" placeholder="Ej.: Entrada 2c1 al aro">
+                <details id="ficha-ejercicio">
+                    <summary>Ficha del ejercicio</summary>
+                    <label for="ej-objetivo">Objetivo</label>
+                    <input type="text" id="ej-objetivo" maxlength="160" placeholder="Proteger el balón al cambiar de mano">
+                    <div class="datos-grupo">
+                        <div><label for="ej-grupo">Grupo</label><input id="ej-grupo" type="text" maxlength="80" placeholder="U10 · 8 jugadores"></div>
+                        <div><label for="ej-minutos">Minutos</label><input id="ej-minutos" type="number" min="1" max="180" step="1" placeholder="10"></div>
+                    </div>
+                    <label for="ej-material">Material</label>
+                    <input type="text" id="ej-material" maxlength="200" placeholder="4 balones y 6 aros">
+                    <label for="ej-organizacion">Organización y rotaciones</label>
+                    <textarea id="ej-organizacion" rows="4" maxlength="1500" placeholder="Cómo empieza, qué hace cada jugador y cuándo cambian de rol"></textarea>
+                    <label for="ej-consigna">Consigna del entrenador</label>
+                    <textarea id="ej-consigna" rows="2" maxlength="400" placeholder="Mira al frente y protege con el cuerpo"></textarea>
+                    <label><input id="ej-sin-tiro" type="checkbox"> Terminar la reproducción sin tiro</label>
+                </details>
                 <label for="etiquetas" style="margin-top:.6rem;">Etiquetas de los jugadores</label>
                 <select id="etiquetas">
                     <option value="letra">Letras A–E (sin posiciones)</option>
@@ -105,6 +120,8 @@
                     <option value="cinco-fuera">5 fuera (cinco jugadores abiertos)</option>
                     <option value="4-1">4 fuera 1 dentro</option>
                     <option value="2c1">2 contra 1</option>
+                    <option value="aros">Ejercicio · Pasa y ocupa el aro libre</option>
+                    <option value="frente-zona">Ejercicio · 3c2 ante zona 2-3</option>
                 </select>
                 <div class="fila">
                     <button type="button" id="btn-guardar" class="primario">Guardar</button>

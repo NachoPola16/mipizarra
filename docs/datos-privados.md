@@ -19,73 +19,60 @@ your own cards following [the exercise schema](esquema-ejercicios.md).
 
 ## Running without the library
 
-- The API and the web app start with whatever is in `data/exercises.json`; point `EXERCISES_PATH` at
-  `data/muestra_ejercicios.json` (or at your own file) to try it.
-- A missing `jugadas.json` just gives an empty play library; missing `data/teoria/*.md` just means the
-  RAG has no theory.
-- `pytest` works without the library: the tests that depend on its content are skipped
-  (`REQUIEREN_BIBLIOTECA` in `tests/conftest.py`).
+Follow the [quick start](../README.md#quick-start) to copy the sample into the path mounted
+by Compose before creating containers. A missing `jugadas.json` gives an empty play library.
+With no theory documents, pass `--permitir-teoria-vacia` when creating the sample index.
+Tests that require private cards skip automatically.
 
-## Maintainer setup: the private repository
+## Maintainer setup
 
-The library lives in a separate private repository (`mipizarra-data`) tracked with a **second git directory
-over the same working tree**, so paths, Docker mounts and the Fichas tab keep working unchanged:
+Review all paths in the private repository before checkout. Use a second Git directory over the same working tree. Start with a fresh checkout,
+before creating any sample data. If library files already exist, back them up separately
+and reconcile them before writing anything into the shared tree.
 
 ```bash
-# once, in the MiPizarra checkout (PC or server)
 git clone --bare <private-url> .git-datos
 git --git-dir=.git-datos config core.bare false
 git --git-dir=.git-datos config core.worktree "$(pwd)"
 git --git-dir=.git-datos config status.showUntrackedFiles no
-git --git-dir=.git-datos --work-tree=. checkout -f main    # writes the three library paths into place
+bash tools/gitd read-tree HEAD
+bash tools/gitd checkout-index --all
 ```
 
-`.git-datos/` is git-ignored by the public repository. Use it with the helper `tools/gitd`
-(`tools/gitd status`, `tools/gitd commit -am ...`, `tools/gitd push`). Library changes are committed there; code
-changes are committed in the normal repository.
+`.git-datos/` is ignored by the public repository. Review `bash tools/gitd status` and stage
+explicit paths with `bash tools/gitd add -- <path>`. Check `bash tools/gitd diff --cached --stat`
+before committing. Keep private notes, backups and exports out of the public tree.
 
 ### The server
 
-The server (CT 102) has the same layout, but its `.git-datos` has **no remote**: it was created from a bundle and is
-only used to detect edits made from the Fichas tab (`tools/desplegar.sh` refuses to deploy while
-`data/exercises.json` differs from the last commit of that repository). The server holds no credentials for the
-private repository on purpose.
-
-`tools/desplegar.sh` therefore only updates the public repository (`git pull --ff-only`, restart the API,
-rebuild the frontend). To ship **library** changes to the server, bring them over by hand:
+The server can receive a private Git bundle without keeping remote credentials.
+Treat the bundle as confidential because it contains history. Transfer it over a
+protected channel and store it outside the web root and build contexts.
 
 ```bash
-# on the PC, after committing in the private repository
-tools/gitd bundle create /tmp/datos.bundle --all
-scp /tmp/datos.bundle <proxmox>:/tmp/ && ssh <proxmox> "pct push 102 /tmp/datos.bundle /root/datos.bundle"
-# on the server
-cd <install dir>
-git --git-dir=.git-datos fetch /root/datos.bundle main:refs/remotes/bundle/main
-git --git-dir=.git-datos --work-tree=. reset -q --hard bundle/main    # writes the library files into place
-docker restart mipizarra-api && docker compose up -d --build frontend   # the frontend image embeds jugadas.json
+# Maintainer machine, after committing the reviewed library
+bash tools/gitd bundle create /secure/path/datos.bundle main
+
+# Server, with an existing private checkout and a verified backup
+bash tools/gitd bundle verify /secure/path/datos.bundle
+bash tools/gitd fetch /secure/path/datos.bundle main:refs/remotes/bundle/main
+bash tools/gitd status --short
+bash tools/gitd diff --stat HEAD bundle/main
 ```
 
-To bring Fichas-tab edits back to the PC, use the procedure in [Exercise administration](administracion-fichas.md)
-(`ssh ... cat data/exercises.json`) and commit them with `tools/gitd`. Then ship that commit to the server as above:
-the `reset --hard` makes the server's file identical to the commit, so `tools/desplegar.sh` stops complaining.
+Pause edits and reconcile any local changes before updating. Check both the public and
+private working trees, including files copied during a manual deployment. Preserve new
+[web edits](administracion-fichas.md) and review all incoming paths. From a clean checkout
+run `bash tools/gitd merge --ff-only bundle/main`. For a code update follow
+[the deployment checks](administracion-fichas.md#bringing-json-edits-into-git-important-when-deploying).
 
-**One-time migration of an existing server** (done on 2026-10-31 for CT 102; kept as a reference). The server had the
-library as tracked files of the public repository and the public history was rewritten, so a plain `git pull` does not work:
-
-```bash
-cd <install dir>
-mkdir -p ../mipizarra-datos-backup && cp -a data/exercises.json data/teoria \
-   frontend/pizarra/static/pizarra/data/jugadas.json ../mipizarra-datos-backup/     # keep the live files
-git fetch origin && git reset --hard origin/main      # removes the library files tracked by the old history
-# bring the private repository over as a bundle (see above), then:
-git clone --bare /root/datos.bundle .git-datos
-git --git-dir=.git-datos config core.bare false
-git --git-dir=.git-datos config core.worktree "$(pwd)"
-git --git-dir=.git-datos config status.showUntrackedFiles no
-git --git-dir=.git-datos --work-tree=. checkout -f main    # writes the three library paths back
-md5sum data/exercises.json ../mipizarra-datos-backup/exercises.json   # must match unless the library moved on
-docker restart mipizarra-api && docker compose up -d --build frontend
-```
+- Compose mounts `data/exercises.json` as a file. After replacing it on the host recreate
+  the API with `docker compose up -d --no-deps --force-recreate api` so it reads the new file.
+  With SQLite enabled, follow the database migration procedure instead.
+- Django reads `/private/jugadas.json` from a read-only directory mount. The file stays
+  outside the image and collected static assets. Personal boards live in the account database.
+- After theory or rules changes, [rebuild the index](actualizar_reglamento.md) and restart
+  the API. Check readiness and sign in to verify the updated library.
 
 ## History rewrite (2026-10-30)
 

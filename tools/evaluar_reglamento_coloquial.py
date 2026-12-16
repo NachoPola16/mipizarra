@@ -217,12 +217,20 @@ def normalizar(texto: str) -> str:
 def _corpus_por_ambito() -> dict[str, str]:
     """Texto normalizado de los .md que ve cada ámbito: el general, y el general más el suyo."""
     from config import REGLAMENTO_DIR  # noqa: E402
+    from vigencia_reglamento import leer_metadatos_reglamento, reglamento_vigente
+
     base = Path(REGLAMENTO_DIR)
+    registros = leer_metadatos_reglamento(base)
+
     def leer(carpeta: str) -> str:
         d = base / carpeta
-        return normalizar("\n".join(f.read_text(encoding="utf-8") for f in sorted(d.glob("*.md")))) if d.is_dir() else ""
+        return normalizar("\n".join(
+            f.read_text(encoding="utf-8") for f in sorted(d.glob("*.md"))
+            if reglamento_vigente(registros.get(f"{carpeta}/{f.name}", {}))
+        ))
+
     general = leer("general")
-    return {"general": general, "aragon": general + leer("aragon")}
+    return {"general": general, "aragon": f"{general} {leer('aragon')}"}
 
 
 def main(argv=None) -> int:
@@ -262,7 +270,8 @@ def main(argv=None) -> int:
                     fallos.append((id_, ambito, pregunta))
                 elif args.detalle:
                     print(f"  ok   [{ambito:7}] {id_}: {pregunta}")
-    print(f"\nFormulaciones coloquiales: {aciertos}/{total} ({aciertos / total:.0%}) recuperan la norma en el contexto del modelo")
+    tasa = f"{aciertos / total:.0%}" if total else "sin casos evaluables"
+    print(f"\nFormulaciones coloquiales: {aciertos}/{total} ({tasa}) recuperan la norma en el contexto del modelo")
     if sin_respuesta:
         print(f"Sin la respuesta en los .md (excluidos): {', '.join(sin_respuesta)}")
     for id_, ambito, pregunta in fallos:

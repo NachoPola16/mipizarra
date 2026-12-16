@@ -107,7 +107,7 @@ RESPUESTAS_REGLAMENTO = {
     "eliminado": "En reglamento FIBA un jugador queda eliminado al cometer 5 faltas personales.",
     "3 segundos": "Un atacante no puede permanecer más de tres segundos seguidos en la zona restringida "
                   "rival mientras su equipo controla el balón.",
-    "periodos": "En alevín cada jugador debe jugar al menos dos periodos completos.",
+    "periodos": "No encuentro normativa vigente verificada de Aragón para esta consulta.",
     "minibasket": "En minibasket el aro está a 2,60 m de altura.",
     "disruptiva": "La falta disruptiva es un contacto ilegal que no llega a flagrante y no descalifica al jugador.",
 }
@@ -201,10 +201,10 @@ def api():
     ApiSimulada.peticiones = []
     ApiSimulada.usuarios = []
     ApiSimulada.ya_429 = False
-    servidor = ThreadingHTTPServer(("localhost", 0), ApiSimulada)
-    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), ApiSimulada)
+    hilo = threading.Thread(target=servidor.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     hilo.start()
-    yield f"http://localhost:{servidor.server_address[1]}"
+    yield f"http://127.0.0.1:{servidor.server_address[1]}"
     servidor.shutdown()
     servidor.server_close()
 
@@ -448,3 +448,24 @@ def test_negacion_del_arnes_no_cruza_peticiones_pero_si_continua_tras_tampoco():
     assert regresion.buscar_contenido_prohibido("Sin zona 2-3 pero tampoco bloqueo directo.", "U10") == []
     assert regresion.buscar_contenido_prohibido("Prohibido hacer defensa zonal y usar bloqueo directo.", "U10") == []
     assert regresion.buscar_contenido_prohibido("Sin zona 2-3, quiero bloqueo directo.", "U10")
+
+
+@pytest.mark.parametrize("texto,ok", [
+    ("El reloj no se reinicia. En otro caso serían 14 segundos.", False),
+    ("Se reinicia con 24 segundos. Solo en otro caso son 14 segundos.", False),
+    ("Se reinicia a **14 segundos**. Si captura el rival, son 24 segundos.", True),
+])
+def test_rebound_checks_direct_answer(texto, ok):
+    caso = next(c for c in regresion.CASOS_REGLAMENTO if c["id"] == "reg_rebote_ofensivo")
+    resultado = regresion.evaluar_reglamento(caso, 200, {"respuesta": texto}, 1)
+    assert resultado["criterios"]["respuesta_directa"]["ok"] is ok
+
+
+def test_validation_never_repairs_the_sample_before_grading():
+    def repair(d, name):
+        d["jugadores_defensa"] = []
+
+    sample = {"ejercicio": {"nombre": "1c0", "diagrama": {"jugadores_defensa": [{"id": "D1"}]}}}
+    result = regresion.evaluar_ejercicio({"edad": "U14"}, 200, sample, 1, repair)
+    assert not result["criterios"]["diagrama_valido"]["ok"]
+    assert sample["ejercicio"]["diagrama"]["jugadores_defensa"]

@@ -39,6 +39,7 @@ def test_origen_de_cada_diagrama(monkeypatch):
     por_nombre = _sesion(monkeypatch, fichas, _dibujo())
     assert [d["origen"] for d in por_nombre["Una fase"]] == ["biblioteca"]
     assert [d["origen"] for d in por_nombre["Dos fases"]] == ["biblioteca", "biblioteca"]
+    assert [d["bloque"] for d in por_nombre["Dos fases"]] == ["2", "2"]
     assert [d["origen"] for d in por_nombre["Juego libre"]] == ["sin_diagrama"]
     assert [d["origen"] for d in por_nombre["Juego inventado por la IA"]] == ["modelo"]
 
@@ -46,3 +47,19 @@ def test_origen_de_cada_diagrama(monkeypatch):
 def test_si_el_modelo_no_dibuja_es_no_disponible(monkeypatch):
     por_nombre = _sesion(monkeypatch, [], None)
     assert [d["origen"] for d in por_nombre["Juego inventado por la IA"]] == ["no_disponible"]
+    assert [d["bloque"] for d in por_nombre["Juego inventado por la IA"]] == ["9"]
+
+
+def test_homonymous_exercises_have_distinct_block_ids(monkeypatch):
+    texto = (
+        "**PARTE PRINCIPAL**\n\nEjercicio 2.1: Pase\nOrganización: Con dos jugadores.\n\n"
+        "Ejercicio 2.2: Pase\nOrganización: Con tres jugadores.\n\n"
+        "**VUELTA A LA CALMA (5 min)**\nJuego: Tiro libre\nReglas:\nTirar cerca del aro."
+    )
+    monkeypatch.setattr(main, "generar_sesion", lambda **k: {"texto": texto})
+    monkeypatch.setattr(main, "generar_coordenadas_ejercicio", lambda t, n: _dibujo())
+    r = TestClient(main.app).post("/generar", json={"edad": "U14", "duracion": 60, "objetivo": "pase"})
+    assert r.status_code == 200
+    assert [(d["nombre"], d["bloque"]) for d in r.json()["diagramas"]] == [
+        ("Pase", "2.1"), ("Pase", "2.2"), ("Vuelta a la calma: Tiro libre", "vuelta_a_la_calma")
+    ]

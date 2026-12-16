@@ -7,8 +7,9 @@
 var NS = 'http://www.w3.org/2000/svg';
 var W = 500, H = 470, ARO = { x: 250, y: 52 };
 var R = 16;                                   // radio de una pieza
+// Leave space for sideline pieces, their hit targets and the animated ball.
+var MARGEN = 36, ANCHO_VISTA = W + 2 * MARGEN, ALTO_VISTA = H + 2 * MARGEN;
 var MAX_FASES = 12, MAX_FLECHAS = 40, MAX_CONOS = 8, CURVA_MAX = 0.8;
-var CLAVE = 'mipizarra.jugadas.v1';
 var escalaTrazo = 1;                          // 2 en las miniaturas de la biblioteca: el mismo dibujo, con el trazo más grueso
 
 var TIPOS_FLECHA = {
@@ -17,7 +18,7 @@ var TIPOS_FLECHA = {
     corte:   { etiqueta: 'Corte',   verbo: 'se mueve' },
     bloqueo: { etiqueta: 'Bloqueo', verbo: 'bloquea' }
 };
-var NOMBRE_PIEZA = { A: 'Atacante', D: 'Defensor', B: 'Balón', C: 'Cono' };
+var NOMBRE_PIEZA = { A: 'Atacante', D: 'Defensor', B: 'Balón', C: 'Cono', R: 'Aro de suelo' };
 
 var CLARO = { // tema de pantalla
     fondo: '#2a2118', linea: '#9c9186', ataque: '#e8752c', ataqueTxt: '#15120e', defensa: '#d8d0c4', defensaTxt: '#d8d0c4',
@@ -47,12 +48,16 @@ function guardarPaso() {
     deshacer.push(JSON.stringify(estado));
     if (deshacer.length > 60) deshacer.shift();
     rehacer = [];
+    window.addEventListener('beforeunload', avisarAntesDeSalir);
 }
 function volverPaso(desde, hacia) {
     if (!desde.length) return;
     hacia.push(JSON.stringify(estado));
     estado = JSON.parse(desde.pop());
     sel = null;
+    mostrarFicha();
+    $('nombre').value = estado.nombre || '';
+    $('etiquetas').value = estado.etiquetas;
     pintar();
 }
 
@@ -354,6 +359,8 @@ function dibujaPieza(svg, p, c, interactivo) {
         el('circle', { r: R, fill: c.fondo, stroke: esSel ? c.sel : c.defensa, 'stroke-width': esSel ? 4 : 3 }, g);
         var tx = el('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 17, 'font-weight': 700, fill: c.defensaTxt, 'font-family': 'Inter, sans-serif' }, g);
         tx.textContent = 'X' + p.n;
+    } else if (p.tipo === 'R') {
+        el('circle', { r: 19, fill: 'transparent', stroke: esSel ? c.sel : '#149eaa', 'stroke-width': 4 }, g);
     } else if (p.tipo === 'B') {
         el('circle', { r: 13, fill: c.balon, stroke: esSel ? c.sel : c.balonTrazo, 'stroke-width': esSel ? 4 : 2 }, g);
         // costuras: línea vertical, horizontal y dos curvas laterales
@@ -365,16 +372,17 @@ function dibujaPieza(svg, p, c, interactivo) {
 
 // capas (opcional, para la reproducción): [{ f, prog, dim }] fases cuyas flechas se pintan antes de las piezas de `f`.
 function renderEn(svg, f, c, interactivo, sinFlechas, capas) {
+    svg.setAttribute('viewBox', [-MARGEN, -MARGEN, ANCHO_VISTA, ALTO_VISTA].join(' '));
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     var defs = el('defs', {}, svg);
     marcador(defs, 'flecha-n', c.flecha); marcador(defs, 'flecha-sel', c.selFlecha);
-    el('rect', { x: -10, y: -10, width: W + 20, height: H + 20, fill: c.fondo }, svg);
+    el('rect', { x: -MARGEN, y: -MARGEN, width: ANCHO_VISTA, height: ALTO_VISTA, fill: c.fondo }, svg);
     dibujaPista(svg, c);
     barrasArriba = [];
     f = { piezas: conDefensores(f.piezas), flechas: f.flechas };      // con «Mostrar defensores», los de la fase si no trae propios
     if (capas) capas.forEach(function (l) { dibujaFlechas(svg, l.f, c, false, { prog: l.prog, dim: l.dim, act: l.act }); });
     else if (!sinFlechas) dibujaFlechas(svg, f, c, interactivo);
-    f.piezas.forEach(function (p) { if (p.tipo === 'C') dibujaPieza(svg, p, c, interactivo); });
+    f.piezas.forEach(function (p) { if (p.tipo === 'C' || p.tipo === 'R') dibujaPieza(svg, p, c, interactivo); });
     f.piezas.forEach(function (p) { if (p.tipo === 'D') dibujaPieza(svg, p, c, interactivo); });
     f.piezas.forEach(function (p) { if (p.tipo === 'A') dibujaPieza(svg, p, c, interactivo); });
     f.piezas.forEach(function (p) { if (p.tipo === 'B') dibujaPieza(svg, p, c, interactivo); });
@@ -456,11 +464,11 @@ function colocar(tipo, pos) {
     if (tipo === 'B') {
         if (pieza(f, 'B')) { anuncia('Ya hay un balón en la pista; muévelo con la herramienta Mover.'); return; }
         p = { id: 'B', tipo: 'B', n: 0, x: pos.x, y: pos.y };
-    } else if (tipo === 'C') {
-        var conos = f.piezas.filter(function (q) { return q.tipo === 'C'; });
-        if (conos.length >= MAX_CONOS) { anuncia('Máximo ' + MAX_CONOS + ' conos.'); return; }
-        var k = 1; while (pieza(f, 'C' + k)) k++;
-        p = { id: 'C' + k, tipo: 'C', n: k, x: pos.x, y: pos.y };
+    } else if (tipo === 'C' || tipo === 'R') {
+        var cantidad = f.piezas.filter(function (q) { return q.tipo === tipo; }).length;
+        if (cantidad >= MAX_CONOS) { anuncia('Máximo ' + MAX_CONOS + (tipo === 'R' ? ' aros.' : ' conos.')); return; }
+        var k = 1; while (pieza(f, tipo + k)) k++;
+        p = { id: tipo + k, tipo: tipo, n: k, x: pos.x, y: pos.y };
     } else {
         var n = siguienteNumero(f, tipo);
         if (!n) { anuncia('Ya hay cinco ' + (tipo === 'A' ? 'atacantes' : 'defensores') + ' en la pista.'); return; }
@@ -535,7 +543,7 @@ function alPulsar(ev) {
             pintar();
         } else { sel = null; pintar(); }
         ev.preventDefault();
-    } else if (herramienta === 'A' || herramienta === 'D' || herramienta === 'B' || herramienta === 'C') {
+    } else if (herramienta === 'A' || herramienta === 'D' || herramienta === 'B' || herramienta === 'C' || herramienta === 'R') {
         if (id) { sel = { tipo: 'pieza', id: id }; pintar(); } else colocar(herramienta, pos);
         ev.preventDefault();
     } else if (TIPOS_FLECHA[herramienta]) {
@@ -947,10 +955,10 @@ function paraReproduccion() {
 }
 
 // ── Guardar, abrir, exportar ─────────────────────────────────────────────
-// Con sesión iniciada las jugadas viven en el servidor (cuenta); sin ella, en el navegador (localStorage).
-var USUARIO = document.body.getAttribute('data-usuario') || '';
 var ADMIN = document.body.getAttribute('data-admin') === '1';      // solo el administrador puede cambiar la biblioteca
 var bibId = '';                                                       // id de la jugada de la biblioteca abierta en el editor (vacío si no viene de ahí)
+var baseEdicion, guardadaActual = null, versionEditor = 0, solicitudCarga = 0;
+var RUTA_GUARDADAS = '/jugadas/guardadas/';
 function csrf() { var m = document.cookie.match(/(?:^|; )csrftoken=([^;]*)/); return m ? decodeURIComponent(m[1]) : ''; }
 function api(url, opciones) {
     opciones = opciones || {};
@@ -958,39 +966,159 @@ function api(url, opciones) {
     opciones.headers = Object.assign({ 'X-CSRFToken': csrf() }, opciones.headers || {});
     return fetch(url, opciones).then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (cuerpo) {
-            if (!r.ok) { var e = new Error(cuerpo.error || 'Error ' + r.status); e.estado = r.status; throw e; }
+            if (!r.ok) {
+                var e = new Error(cuerpo.error || 'Error ' + r.status);
+                e.estado = r.status;
+                e.codigo = cuerpo.codigo;
+                e.actual = cuerpo.actual;
+                throw e;
+            }
             return cuerpo;
         });
     });
 }
-function almacen() { try { return JSON.parse(localStorage.getItem(CLAVE) || '[]'); } catch (e) { return []; } }
-function escribeAlmacen(l) { try { localStorage.setItem(CLAVE, JSON.stringify(l)); return true; } catch (e) { return false; } }
-
-var guardadasCache = [];      // [{ id, nombre }] en modo cuenta; en modo local, el índice hace de id
+var guardadasCache = [];
 function pintaGuardadas() {
     var s = $('guardadas'); s.textContent = '';
     var o0 = document.createElement('option'); o0.value = ''; o0.textContent = 'Jugadas guardadas…'; s.appendChild(o0);
     guardadasCache.forEach(function (j) { var o = document.createElement('option'); o.value = String(j.id); o.textContent = j.nombre || 'Sin nombre'; s.appendChild(o); });
 }
 function cargaGuardadas() {
-    if (!USUARIO) { guardadasCache = almacen().map(function (j, i) { return { id: i, nombre: j.nombre }; }); pintaGuardadas(); return Promise.resolve(); }
-    return api('/jugadas/guardadas/').then(function (r) { guardadasCache = r.jugadas || []; pintaGuardadas(); })
+    return api(RUTA_GUARDADAS).then(function (r) { guardadasCache = r.jugadas || []; pintaGuardadas(); })
         .catch(function (e) { anuncia(e.estado === 401 ? 'Tu sesión ha caducado: vuelve a entrar.' : 'No se pudo cargar tu lista de jugadas.'); });
 }
 
-function nombreJugada() { return ($('nombre').value || '').trim().slice(0, 80) || 'Mi jugada'; }
+var camposEjercicio = {
+    objetivo: 'Objetivo', grupo: 'Grupo', minutos: 'Minutos', material: 'Material',
+    organizacion: 'Organización y rotaciones', consigna: 'Consigna'
+};
+function mostrarFicha() {
+    $('ej-sin-tiro').checked = !!estado.defensa;
+    var datos = estado.ejercicio || {};
+    Object.keys(camposEjercicio).forEach(function (k) { $('ej-' + k).value = datos[k] || ''; });
+    if (estado.ejercicio) $('ficha-ejercicio').open = true;
+}
+function leerFicha() {
+    var datos = {};
+    Object.keys(camposEjercicio).forEach(function (k) {
+        var valor = $('ej-' + k).value.trim();
+        if (valor) datos[k] = k === 'minutos' ? Number(valor) : valor;
+    });
+    if (Object.keys(datos).length) estado.ejercicio = datos;
+    else delete estado.ejercicio;
+    window.addEventListener('beforeunload', avisarAntesDeSalir);
+}
+function iniciarFicha() {
+    if (new URLSearchParams(location.search).get('modo') === 'ejercicio') {
+        document.querySelector('.atajos-ejercicio').hidden = false;
+        document.title = 'Crear ejercicio — MiPizarra';
+        $('titulo-editor').textContent = 'Crear ejercicio';
+        $('intro-editor').textContent = 'Dibuja el ejercicio por fases y completa la ficha. Guarda el conjunto con tus jugadas o imprímelo en PDF.';
+        $('ficha-ejercicio').open = true;
+    }
+    $('ej-sin-tiro').addEventListener('change', function () {
+        guardarPaso();
+        estado.defensa = this.checked;
+        paraReproduccion();
+        pintar();
+    });
+    Object.keys(camposEjercicio).forEach(function (k) {
+        $('ej-' + k).addEventListener('input', leerFicha);
+    });
+}
+function validarFicha(datos) {
+    if (!datos || typeof datos !== 'object' || Array.isArray(datos)) return null;
+    var ficha = {};
+    for (var k of Object.keys(camposEjercicio)) {
+        if (!Object.prototype.hasOwnProperty.call(datos, k)) continue;
+        var valor = datos[k];
+        if (k === 'minutos') {
+            if (!Number.isInteger(valor) || valor < 1 || valor > 180) return null;
+            ficha[k] = valor;
+        } else {
+            if (typeof valor !== 'string' || valor.length > $('ej-' + k).maxLength) return null;
+            if (valor.trim()) ficha[k] = valor.trim();
+        }
+    }
+    return ficha;
+}
+
+function nombreJugada() {
+    var nombre = $('nombre').value.trim();
+    return (nombre || (estado.ejercicio && (estado.ejercicio.objetivo || 'Mi ejercicio')) || 'Mi jugada').slice(0, 80);
+}
+
+function serializaEdicion(j) {
+    var nombre = j.nombre || (j.ejercicio && (j.ejercicio.objetivo || 'Mi ejercicio')) || 'Mi jugada';
+    return JSON.stringify({ nombre: nombre.slice(0, 80), etiquetas: j.etiquetas, fases: j.fases, defensa: !!j.defensa, ejercicio: j.ejercicio });
+}
+function hayCambios() {
+    return serializaEdicion(estado) !== baseEdicion;
+}
+function confirmarCambioJugada() {
+    return !hayCambios() || window.confirm('Hay cambios sin guardar. ¿Quieres descartarlos?');
+}
+function avisarAntesDeSalir(e) {
+    if (!hayCambios()) return;
+    e.preventDefault();
+    e.returnValue = '';
+}
+function anotarGuardado(j, guardada) {
+    baseEdicion = serializaEdicion(j);
+    guardadaActual = guardada || null;
+    if (!hayCambios()) window.removeEventListener('beforeunload', avisarAntesDeSalir);
+}
+function refrescarAdmin() {
+    if (ADMIN) {
+        $('btn-bib-guardar').hidden = !bibId;
+        $('btn-bib-restaurar').hidden = !bibId;
+        $('btn-bib-nueva').hidden = false;
+    }
+}
+function guardarEnCuenta(j, revision) {
+    return api(RUTA_GUARDADAS, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nombre: j.nombre, datos: j, revision: revision }),
+    });
+}
+function guardarJugada() {
+    var boton = $('btn-guardar');
+    if (boton.disabled || !$('ej-minutos').reportValidity()) return Promise.resolve();
+    var j = clon(estado);
+    j.nombre = nombreJugada(); j.actual = 0;
+    var version = versionEditor;
+    var revision = guardadaActual && guardadaActual.nombre === j.nombre ? guardadaActual.revision || null : null;
+    boton.disabled = true;
+    return guardarEnCuenta(j, revision).catch(function (e) {
+        if (e.codigo !== 'conflicto_jugada' || !e.actual || version !== versionEditor || serializaEdicion(j) !== serializaEdicion(estado)) throw e;
+        var mensaje = revision ? 'La versión guardada ha cambiado desde que la abriste. ¿Quieres sustituirla?'
+            : 'Ya hay una jugada guardada con el nombre «' + j.nombre + '». ¿Quieres sustituirla?';
+        return window.confirm(mensaje) ? guardarEnCuenta(j, e.actual.revision) : null;
+    }).then(function (r) {
+        if (!r) return;
+        if (version === versionEditor) anotarGuardado(j, r);
+        anuncia(r.creada ? 'Jugada guardada en tu cuenta.' : 'Jugada actualizada en tu cuenta.');
+        return cargaGuardadas();
+    }).catch(function (e) {
+        anuncia(e.estado === 401 ? 'Tu sesión ha caducado: vuelve a entrar.' : 'No se pudo guardar: ' + e.message);
+    }).finally(function () { boton.disabled = false; });
+}
 
 function validar(j) { // sanea cualquier JSON de fuera: solo se aceptan tipos y rangos conocidos
     if (!j || typeof j !== 'object' || !Array.isArray(j.fases) || !j.fases.length || j.fases.length > MAX_FASES) return null;
     var num = function (v, a, b) { return typeof v === 'number' && isFinite(v) ? acotar(v, a, b) : null; };
     var salida = { nombre: typeof j.nombre === 'string' ? j.nombre.slice(0, 80) : '', etiquetas: j.etiquetas === 'letra' ? 'letra' : 'num', fases: [], actual: 0 };
+    if (j.ejercicio !== undefined) {
+        salida.ejercicio = validarFicha(j.ejercicio);
+        if (!salida.ejercicio) return null;
+    }
     if (j.defensa === true) salida.defensa = true;      // jugada de defensa: la reproducción no acaba en tiro
     for (var i = 0; i < j.fases.length; i++) {
         var fs = j.fases[i], nf = faseVacia();
         if (!fs || !Array.isArray(fs.piezas) || fs.piezas.length > 30) return null;
         var vistos = {};
         for (var k = 0; k < fs.piezas.length; k++) {
-            var p = fs.piezas[k]; if (!p || ['A', 'D', 'B', 'C'].indexOf(p.tipo) < 0) return null;
+            var p = fs.piezas[k]; if (!p || ['A', 'D', 'B', 'C', 'R'].indexOf(p.tipo) < 0) return null;
             var n = p.tipo === 'B' ? 0 : Math.round(num(p.n, 1, 9) || 0);
             var id = p.tipo === 'B' ? 'B' : p.tipo + n, x = num(p.x, 0, W), y = num(p.y, 0, H);
             if (x === null || y === null || vistos[id] || (p.tipo !== 'B' && !n)) return null;
@@ -1011,12 +1139,18 @@ function validar(j) { // sanea cualquier JSON de fuera: solo se aceptan tipos y 
     }
     return salida;
 }
-function cargaJugada(j) {
+function cargaJugada(j, guardada, idBiblioteca, nota) {
+    if (!confirmarCambioJugada()) return false;
     paraReproduccion();                      // si se estaba reproduciendo otra jugada, se para antes de cambiar
-    estado = j; sel = null; deshacer = []; rehacer = []; notaTexto = ''; bibId = '';
+    solicitudCarga++; versionEditor++;
+    estado = j; sel = null; deshacer = []; rehacer = []; notaTexto = nota || ''; bibId = idBiblioteca || '';
+    mostrarFicha();
     $('nombre').value = j.nombre || '';
     $('etiquetas').value = j.etiquetas;
+    anotarGuardado(j, guardada);
+    refrescarAdmin();
     pintar();
+    return true;
 }
 
 function descarga(blob, nombre) {
@@ -1035,8 +1169,7 @@ function marcaAgua(svg, c) {
 
 function pngDeFase(f, ancho, cb) {
     var svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('xmlns', NS); svg.setAttribute('viewBox', '-10 -10 ' + (W + 20) + ' ' + (H + 20));
-    var alto = Math.round(ancho * (H + 20) / (W + 20));
+    var alto = Math.round(ancho * ALTO_VISTA / ANCHO_VISTA);
     svg.setAttribute('width', ancho); svg.setAttribute('height', alto);
     renderEn(svg, f, IMPRESION, false, false);
     marcaAgua(svg, IMPRESION);
@@ -1054,11 +1187,20 @@ function pngDeFase(f, ancho, cb) {
 
 function preparaImpresion() {
     var cont = $('impresion'); cont.textContent = '';
+    cont.classList.toggle('fases-pareadas', !!estado.ejercicio && estado.fases.length > 1);
     var t = document.createElement('h1'); t.textContent = nombreJugada(); cont.appendChild(t);
+    Object.keys(camposEjercicio).forEach(function (k) {
+        if (!estado.ejercicio || !estado.ejercicio[k]) return;
+        var linea = document.createElement('p'), titulo = document.createElement('strong');
+        titulo.textContent = camposEjercicio[k] + ' · ';
+        linea.appendChild(titulo);
+        linea.appendChild(document.createTextNode(String(estado.ejercicio[k])));
+        cont.appendChild(linea);
+    });
     estado.fases.forEach(function (f, i) {
         var fig = document.createElement('figure');
         var svg = document.createElementNS(NS, 'svg');
-        svg.setAttribute('viewBox', '-10 -10 ' + (W + 20) + ' ' + (H + 20)); svg.setAttribute('role', 'img');
+        svg.setAttribute('role', 'img');
         svg.setAttribute('aria-label', describeFase(f, i));
         renderEn(svg, f, IMPRESION, false, false);
         marcaAgua(svg, IMPRESION);
@@ -1076,12 +1218,12 @@ function exportaGif() {
     var guardada = reproduccion;
     var fin = function (msg) { reproduccion = guardada; exportandoGif = false; boton.disabled = false; boton.textContent = 'GIF animado'; if (msg) anuncia(msg); };
     import(new URL(url, document.baseURI).href).then(function (lib) {
-        var L = construyeLinea(), fps = L.total > 40 ? 8 : 12, n = Math.ceil(L.total * fps) + 1, ancho = 480, alto = Math.round(ancho * (H + 20) / (W + 20));
+        var L = construyeLinea(), fps = L.total > 40 ? 8 : 12, n = Math.ceil(L.total * fps) + 1, ancho = 480, alto = Math.round(ancho * ALTO_VISTA / ANCHO_VISTA);
         reproduccion = { L: L, mantener: true, final: null, T: 0, fase: -1 };
         var lienzo = document.createElement('canvas'); lienzo.width = ancho; lienzo.height = alto;
         var ctx = lienzo.getContext('2d', { willReadFrequently: true });
         var svg = document.createElementNS(NS, 'svg');
-        svg.setAttribute('xmlns', NS); svg.setAttribute('viewBox', '-10 -10 ' + (W + 20) + ' ' + (H + 20)); svg.setAttribute('width', ancho); svg.setAttribute('height', alto);
+        svg.setAttribute('width', ancho); svg.setAttribute('height', alto);
         function fotograma(i) {                // dibuja el instante i y devuelve sus píxeles
             pintaReproduccion(Math.min(L.total, i / fps), svg, IMPRESION);
             marcaAgua(svg, IMPRESION);
@@ -1124,6 +1266,38 @@ function exportaGif() {
 function plantilla(nombre) {
     var P = function (t, n, x, y) { return { id: t === 'B' ? 'B' : t + n, tipo: t, n: n, x: x, y: y }; };
     var f = faseVacia();
+    if (nombre === 'aros') {
+        f.piezas = [P('R', 1, 120, 310), P('R', 2, 380, 310), P('R', 3, 250, 140),
+            P('A', 1, 120, 310), P('A', 2, 380, 310), P('B', 0, 144, 300)];
+        f.flechas = [{ tipo: 'pase', de: 'A1', aId: 'A2' },
+            { tipo: 'corte', de: 'A1', a: { x: 250, y: 140 } }];
+        return { nombre: 'Pasa y ocupa el aro libre', etiquetas: 'letra', fases: [f], actual: 0,
+            defensa: true, ejercicio: {
+                objetivo: 'Pasar y moverse a un espacio libre', grupo: 'U8–U12 · parejas', minutos: 8,
+                material: 'Tres aros de suelo y un balón por pareja',
+                organizacion: 'Coloca los aros en triángulo. Cada jugador empieza en un aro. A pasa a B y se mueve al aro vacío. Cuando A llega, B devuelve el pase y busca el nuevo aro libre. Alternad el sentido cada dos minutos.',
+                consigna: 'Mira al compañero antes de pasar. Sal del aro en cuanto sueltes el balón.'
+            } };
+    }
+    if (nombre === 'frente-zona') {
+        f.piezas = [P('A', 1, 250, 356), P('A', 2, 427, 255), P('A', 3, 73, 255),
+            P('D', 1, 315, 235), P('D', 2, 185, 235), P('B', 0, 274, 348)];
+        f.flechas = [{ tipo: 'pase', de: 'A1', aId: 'A2' },
+            { tipo: 'corte', de: 'D1', a: { x: 386, y: 205 } },
+            { tipo: 'corte', de: 'A1', a: { x: 250, y: 180 } }];
+        var lectura = {
+            piezas: [P('A', 1, 250, 180), P('A', 2, 427, 255), P('A', 3, 73, 255),
+                P('D', 1, 386, 205), P('D', 2, 185, 235), P('B', 0, 447, 268)],
+            flechas: [{ tipo: 'pase', de: 'A2', aId: 'A1' }]
+        };
+        return { nombre: '3c2 ante la primera línea de la zona 2-3', etiquetas: 'letra',
+            fases: [f, lectura], actual: 0, defensa: true, ejercicio: {
+                objetivo: 'Leer el hueco entre los dos defensores de arriba', grupo: 'U16 en adelante · 5 a 8 jugadores',
+                minutos: 10, material: 'Un balón y dos petos',
+                organizacion: 'Se trabaja solo la primera línea de la zona. Un atacante en cabecera y uno en cada ala. Los defensores cubren espacios. Al pasar al ala, el defensor cercano sale al balón y el pasador corta al poste alto. Si el otro defensor se queda abierto, pasa al poste alto como en el dibujo. Si cierra el centro, invierte al ala opuesta. Punto por recibir libre en cualquiera de los dos sitios. Alterna el lado de inicio. Cada tres ataques entran dos defensores nuevos y los salientes pasan al final de la rotación.',
+                consigna: 'Antes de recibir, mira al defensor alejado. Decide según el espacio que deja.'
+            } };
+    }
     if (nombre === 'cinco-fuera') {
         f.piezas = [P('A', 1, 250, 380), P('A', 2, 90, 250), P('A', 3, 410, 250), P('A', 4, 130, 140), P('A', 5, 370, 140), P('B', 0, 270, 395)];
     } else if (nombre === '4-1') {
@@ -1136,6 +1310,8 @@ function plantilla(nombre) {
 
 function iniciar() {
     estado = jugadaNueva();
+    iniciarFicha();
+    anotarGuardado(estado);
     var svg = $('pista');
     svg.addEventListener('pointerdown', alPulsar);
     svg.addEventListener('pointermove', alMover);
@@ -1184,46 +1360,52 @@ function iniciar() {
         guardarPaso(); fase().piezas = []; fase().flechas = []; sel = null; pintar(); anuncia('Fase vaciada. Puedes deshacer.');
     });
     $('plantillas').addEventListener('change', function (e) {
-        var v = e.target.value; if (!v) return;
-        paraReproduccion(); guardarPaso(); var j = plantilla(v); j.nombre = estado.nombre; j.etiquetas = estado.etiquetas; estado = j; sel = null; bibId = ''; e.target.value = ''; pintar(); anuncia('Plantilla colocada.');
-    });
-    $('btn-guardar').addEventListener('click', function () {
-        var j = clon(estado); j.nombre = nombreJugada(); j.actual = 0;
-        if (USUARIO) {
-            api('/jugadas/guardadas/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nombre: j.nombre, datos: j }) })
-                .then(function (r) { anuncia(r.creada ? 'Jugada guardada en tu cuenta.' : 'Jugada actualizada en tu cuenta.'); return cargaGuardadas(); })
-                .catch(function (e) { anuncia(e.estado === 401 ? 'Tu sesión ha caducado: vuelve a entrar.' : 'No se pudo guardar: ' + e.message); });
-            return;
+        var v = e.target.value;
+        e.target.value = '';
+        if (!v || !confirmarCambioJugada()) return;
+        paraReproduccion();
+        guardarPaso();
+        solicitudCarga++; versionEditor++;
+        var j = plantilla(v);
+        if (!j.ejercicio) {
+            j.nombre = estado.nombre;
+            if (estado.ejercicio) j.ejercicio = clon(estado.ejercicio);
+            if (estado.defensa) j.defensa = true;
         }
-        var l = almacen();
-        var i = l.map(function (x) { return x.nombre; }).indexOf(j.nombre);
-        if (i >= 0) l[i] = j; else { if (l.length >= 50) { anuncia('Hay demasiadas jugadas guardadas; borra alguna.'); return; } l.push(j); }
-        anuncia(escribeAlmacen(l) ? 'Jugada guardada en este navegador.' : 'No se pudo guardar: el navegador bloquea el almacenamiento. Usa Exportar.');
-        cargaGuardadas();
+        j.etiquetas = estado.etiquetas;
+        estado = j; sel = null; bibId = ''; notaTexto = ''; guardadaActual = null;
+        $('nombre').value = j.nombre;
+        mostrarFicha();
+        refrescarAdmin();
+        pintar();
+        anuncia('Plantilla colocada.');
     });
+    $('btn-guardar').addEventListener('click', guardarJugada);
     $('btn-abrir').addEventListener('click', function () {
         var i = $('guardadas').value; if (i === '') return;
-        if (USUARIO) {
-            api('/jugadas/guardadas/' + encodeURIComponent(i) + '/').then(function (r) {
-                var j = validar(r.datos); if (!j) { anuncia('Esa jugada guardada no es válida.'); return; }
-                j.nombre = r.nombre; cargaJugada(j); anuncia('Jugada abierta.');
-            }).catch(function (e) { anuncia('No se pudo abrir: ' + e.message); });
-            return;
-        }
-        var j = validar(almacen()[+i]); if (!j) { anuncia('Esa jugada guardada no es válida.'); return; }
-        cargaJugada(j); anuncia('Jugada abierta.');
+        var solicitud = ++solicitudCarga;
+        api(RUTA_GUARDADAS + encodeURIComponent(i) + '/').then(function (r) {
+            if (solicitud !== solicitudCarga) return;
+            var j = validar(r.datos);
+            if (!j) { anuncia('Esa jugada guardada no es válida.'); return; }
+            j.nombre = r.nombre;
+            if (cargaJugada(j, r)) anuncia('Jugada abierta.');
+        }).catch(function (e) {
+            if (solicitud === solicitudCarga) anuncia('No se pudo abrir: ' + e.message);
+        });
     });
     $('btn-eliminar').addEventListener('click', function () {
         var i = $('guardadas').value; if (i === '') return;
-        if (USUARIO) {
-            api('/jugadas/guardadas/' + encodeURIComponent(i) + '/', { method: 'DELETE' })
-                .then(function () { anuncia('Jugada eliminada de tu cuenta.'); return cargaGuardadas(); })
-                .catch(function (e) { anuncia('No se pudo eliminar: ' + e.message); });
-            return;
-        }
-        var l = almacen(); l.splice(+i, 1); escribeAlmacen(l); cargaGuardadas(); anuncia('Jugada guardada eliminada.');
+        var j = guardadasCache.find(function (item) { return String(item.id) === i; });
+        if (!j || !window.confirm('¿Eliminar «' + j.nombre + '» de tu cuenta?')) return;
+        api(RUTA_GUARDADAS + encodeURIComponent(i) + '/', { method: 'DELETE' }).then(function () {
+            if (guardadaActual && guardadaActual.id === j.id) guardadaActual = null;
+            anuncia('Jugada eliminada de tu cuenta.');
+            return cargaGuardadas();
+        }).catch(function (e) { anuncia('No se pudo eliminar: ' + e.message); });
     });
     $('btn-json').addEventListener('click', function () {
+        if (!$('ej-minutos').reportValidity()) return;
         var j = clon(estado); j.nombre = nombreJugada();
         descarga(new Blob([JSON.stringify(j, null, 1)], { type: 'application/json' }), nombreArchivo() + '.json');
     });
@@ -1231,10 +1413,16 @@ function iniciar() {
     $('archivo').addEventListener('change', function (e) {
         var fch = e.target.files[0]; if (!fch) return;
         if (fch.size > 300000) { anuncia('El archivo es demasiado grande.'); e.target.value = ''; return; }
+        var solicitud = ++solicitudCarga;
         var lector = new FileReader();
         lector.onload = function () {
+            if (solicitud !== solicitudCarga) return;
             var j = null; try { j = validar(JSON.parse(lector.result)); } catch (err) { j = null; }
-            if (!j) anuncia('El archivo no es una jugada válida.'); else { cargaJugada(j); anuncia('Jugada importada.'); }
+            if (!j) anuncia('El archivo no es una jugada válida.');
+            else if (cargaJugada(j)) anuncia('Jugada importada.');
+        };
+        lector.onerror = function () {
+            if (solicitud === solicitudCarga) anuncia('No se pudo leer el archivo.');
         };
         lector.readAsText(fch); e.target.value = '';
     });
@@ -1242,8 +1430,11 @@ function iniciar() {
         pngDeFase(fase(), 1200, function (b) { if (b) descarga(b, nombreArchivo() + '-fase-' + (estado.actual + 1) + '.png'); });
     });
     $('btn-gif').addEventListener('click', exportaGif);
-    $('btn-imprimir').addEventListener('click', function () { preparaImpresion(); window.print(); });
-    $('nombre').addEventListener('input', function () { estado.nombre = nombreJugada(); });
+    $('btn-imprimir').addEventListener('click', function () { if ($('ej-minutos').reportValidity()) { preparaImpresion(); window.print(); } });
+    $('nombre').addEventListener('input', function () {
+        estado.nombre = this.value.trim();
+        window.addEventListener('beforeunload', avisarAntesDeSalir);
+    });
     document.addEventListener('keydown', function (ev) {
         var t = ev.target;
         if (reproduccion && ev.key === 'Escape') { ev.preventDefault(); paraReproduccion(); return; }
@@ -1262,19 +1453,16 @@ var biblioteca = [];
 // vista previa de la primera fase: una imagen SVG independiente (sin ids repetidos en la página)
 function previaDe(j) {
     var v = validar(j.crudo), svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('xmlns', NS); svg.setAttribute('viewBox', '-10 -10 ' + (W + 20) + ' ' + (H + 20));
     var guardado = estado; estado = v;               // etiquetaAtacante lee estado.etiquetas
     escalaTrazo = 2;
     try { renderEn(svg, v.fases[0], CLARO, false, false); } finally { estado = guardado; escalaTrazo = 1; }
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 }
 function iniciaBiblioteca() {
-    var lista = $('bib-lista'), vacio = $('bib-vacio'), nota = $('jugada-nota'), filtro = '';
+    var lista = $('bib-lista'), vacio = $('bib-vacio'), filtro = '';
     function abre(j) {
-        paraReproduccion();                  // si se estaba reproduciendo otra jugada, se para antes de abrir esta
-        guardarPaso();
         var v = validar(j.crudo); v.nombre = j.nombre;
-        estado = v; sel = null; bibId = j.crudo.id || ''; if (ADMIN) pintaAdmin(); notaTexto = j.descripcion; $('nombre').value = j.nombre; $('etiquetas').value = v.etiquetas; pintar();
+        if (!cargaJugada(v, null, j.crudo.id, j.descripcion)) return;
         anuncia('Jugada «' + j.nombre + '» abierta, ' + estado.fases.length + ' fases.');
         $('pista').scrollIntoView({ behavior: reducirMovimiento ? 'auto' : 'smooth', block: 'center' });
     }
@@ -1310,10 +1498,6 @@ function iniciaBiblioteca() {
             rellena();
         });
     });
-    function pintaAdmin() {
-        if (!ADMIN) return;
-        $('btn-bib-guardar').hidden = !bibId; $('btn-bib-restaurar').hidden = !bibId; $('btn-bib-nueva').hidden = false;
-    }
     function cargaBiblioteca() {
         fetch(lista.getAttribute('data-url'), { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (datos) {
             biblioteca = (Array.isArray(datos) ? datos : []).map(function (c) {
@@ -1325,23 +1509,28 @@ function iniciaBiblioteca() {
     }
     cargaBiblioteca();
     if (ADMIN) {
+        function confirmarFichaCompartida() {
+            return $('ej-minutos').reportValidity() && (!estado.ejercicio ||
+                window.confirm('La ficha completa y el dibujo quedarán disponibles para todos los usuarios. ¿Publicar en la biblioteca?'));
+        }
         var cuerpoJugada = function () { var j = clon(estado); j.nombre = nombreJugada(); j.actual = 0; return JSON.stringify({ datos: j }); };
         var avisa = function (r, texto) { anuncia(texto); cargaBiblioteca(); return r; };
         var falla = function (e) { anuncia('No se pudo guardar en la biblioteca: ' + e.message); };
-        pintaAdmin();
+        refrescarAdmin();
         $('btn-bib-guardar').addEventListener('click', function () {
-            if (!bibId) return;
+            if (!bibId || !confirmarFichaCompartida()) return;
             api('/jugadas/biblioteca/' + encodeURIComponent(bibId) + '/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: cuerpoJugada() })
                 .then(function (r) { avisa(r, 'Guardada en la biblioteca para todos (' + bibId + ').'); }).catch(falla);
         });
         $('btn-bib-nueva').addEventListener('click', function () {
+            if (!confirmarFichaCompartida()) return;
             api('/jugadas/biblioteca/nueva/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: cuerpoJugada() })
-                .then(function (r) { bibId = r.id; pintaAdmin(); avisa(r, 'Añadida a la biblioteca para todos como ' + r.id + '.'); }).catch(falla);
+                .then(function (r) { bibId = r.id; refrescarAdmin(); avisa(r, 'Añadida a la biblioteca para todos como ' + r.id + '.'); }).catch(falla);
         });
         $('btn-bib-restaurar').addEventListener('click', function () {
             if (!bibId || !window.confirm('Se descartan tus cambios en la biblioteca: vuelve la jugada original (si la creaste tú, desaparece). ¿Seguro?')) return;
             api('/jugadas/biblioteca/' + encodeURIComponent(bibId) + '/', { method: 'DELETE' })
-                .then(function (r) { bibId = ''; pintaAdmin(); avisa(r, 'Hecho: la biblioteca vuelve a la versión original.'); }).catch(falla);
+                .then(function (r) { bibId = ''; refrescarAdmin(); avisa(r, 'Hecho: la biblioteca vuelve a la versión original.'); }).catch(falla);
         });
     }
 }

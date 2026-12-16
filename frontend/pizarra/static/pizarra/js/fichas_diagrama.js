@@ -1,11 +1,13 @@
 // Editor del diagrama de una ficha (pestaña «Fichas», solo administrador).
 // El modelo es el propio JSON del diagrama (coordenadas 0-100). La vista previa la dibuja el servidor (la misma que
-// verán en las sesiones) y sobre ella se arrastran jugadores, conos y destinos de movimiento. El único innerHTML es
+// verán en las sesiones) y sobre ella se arrastran jugadores, material y destinos de movimiento. El único innerHTML es
 // el SVG que devuelve la API, generado por el renderizador con ids alfanuméricos.
 (function () {
     'use strict';
     var TIPOS_PISTA = ['media_pista', 'pista_completa'];
     var TIPOS_MOV = ['desplazamiento', 'pase', 'bote', 'tiro', 'bloqueo'];
+    var NOMBRES_MARCA = { aro: 'Aro de suelo', escalera: 'Escalera', churro: 'Churro', pivote: 'Pivote' };
+    var COLORES_ARO = { '': 'Sin color', azul: 'Azul', rojo: 'Rojo', verde: 'Verde', amarillo: 'Amarillo' };
     var GEO = {   // mismo dibujo que api/diagram_renderer.py: píxeles del SVG ↔ coordenadas 0-100
         media_pista: { pad: 30, W: 675, H: 630, SW: 735, SH: 690 },
         pista_completa: { pad: 70, W: 675, H: 1260, SW: 815, SH: 1400 }
@@ -15,12 +17,12 @@
     function el(tag, clase, texto) { var e = document.createElement(tag); if (clase) e.className = clase; if (texto != null) e.textContent = texto; return e; }
     function copia(o) { return JSON.parse(JSON.stringify(o)); }
     function nuevoDiagrama() {
-        return { tipo: 'media_pista', jugadores_ataque: [{ id: 'A1', x: 50, y: 65 }], jugadores_defensa: [], balon_inicio: { portador: 'A1' }, movimientos: [], conos: [] };
+        return { tipo: 'media_pista', jugadores_ataque: [{ id: 'A1', x: 50, y: 65 }], jugadores_defensa: [], balon_inicio: { portador: 'A1' }, movimientos: [], conos: [], marcas: [] };
     }
     function normaliza(d) {
         d = copia(d || nuevoDiagrama());
         d.tipo = TIPOS_PISTA.indexOf(d.tipo) >= 0 ? d.tipo : 'media_pista';
-        ['jugadores_ataque', 'jugadores_defensa', 'movimientos', 'conos'].forEach(function (k) { if (!Array.isArray(d[k])) d[k] = []; });
+        ['jugadores_ataque', 'jugadores_defensa', 'movimientos', 'conos', 'marcas'].forEach(function (k) { if (!Array.isArray(d[k])) d[k] = []; });
         d.balon_inicio = d.balon_inicio && typeof d.balon_inicio === 'object' ? d.balon_inicio : {};
         d.movimientos.sort(function (a, b) { return (a.orden || 0) - (b.orden || 0); });      // se ejecutan por «orden»
         return d;
@@ -82,10 +84,10 @@
             var rejilla = el('div', 'dg-rejilla');
             var izq = el('div', 'dg-vista');
             refs.vista = el('div', 'dg-svg'); refs.vista.setAttribute('role', 'img');
-            refs.vista.setAttribute('aria-label', 'Vista previa del diagrama; arrastra jugadores, conos y destinos para moverlos');
+            refs.vista.setAttribute('aria-label', 'Vista previa del diagrama. Arrastra jugadores, material y destinos para moverlos.');
             refs.msg = el('div', 'dg-msg'); refs.msg.setAttribute('role', 'status');
             izq.appendChild(refs.vista); izq.appendChild(refs.msg);
-            izq.appendChild(el('p', 'nota', 'Arrastra los jugadores (círculos), los conos y el destino de cada movimiento para moverlos.'));
+            izq.appendChild(el('p', 'nota', 'Arrastra los jugadores, el material y el destino de cada movimiento.'));
             var der = el('div', 'dg-tablas'); refs.tablas = der;
             rejilla.appendChild(izq); rejilla.appendChild(der); cuerpo.appendChild(rejilla);
             var det = el('details', 'dg-json'); det.appendChild(el('summary', null, 'JSON avanzado de este diagrama'));
@@ -115,7 +117,7 @@
             var usados = ids(), n = 1; while (usados.indexOf(prefijo + n) >= 0) n++; return prefijo + n;
         }
         function huecoLibre(d) {      // un sitio de la pista a más de 12 unidades de todo lo demás
-            var pts = d.jugadores_ataque.concat(d.jugadores_defensa, d.conos);
+            var pts = d.jugadores_ataque.concat(d.jugadores_defensa, d.conos, d.marcas);
             for (var y = 50; y <= 90; y += 8) for (var x = 20; x <= 80; x += 10) {
                 if (pts.every(function (p) { return Math.hypot(p.x - x, p.y - y) > 12; })) return { x: x, y: y };
             }
@@ -152,9 +154,61 @@
             });
             sc.appendChild(boton('+ cono', 'Añadir cono', function () { var h = huecoLibre(d); d.conos.push({ x: h.x, y: h.y }); pintaTablas(); cambio(); }));
 
+            var smat = seccion('Marcas de pista');
+            d.marcas.forEach(function (m, i) {
+                var f = fila(smat);
+                var nombre = NOMBRES_MARCA[m.tipo] || 'Marca';
+                f.appendChild(el('span', 'nota', nombre));
+                f.appendChild(el('span', 'nota', 'x')); f.appendChild(entrada(m.x, '4.2rem', function (v) { m.x = num(v); cambio(); }, 'number'));
+                f.appendChild(el('span', 'nota', 'y')); f.appendChild(entrada(m.y, '4.2rem', function (v) { m.y = num(v); cambio(); }, 'number'));
+                if (m.tipo === 'aro') {
+                    var color = el('select');
+                    color.setAttribute('aria-label', 'Color del aro ' + (i + 1));
+                    Object.keys(COLORES_ARO).forEach(function (k) {
+                        var op = el('option', null, COLORES_ARO[k]);
+                        op.value = k;
+                        color.appendChild(op);
+                    });
+                    color.value = m.color || '';
+                    color.addEventListener('change', function () {
+                        if (color.value) m.color = color.value;
+                        else delete m.color;
+                        cambio();
+                    });
+                    f.appendChild(color);
+                }
+                f.appendChild(boton('✕', 'Quitar ' + nombre.toLowerCase(), function () {
+                    d.marcas.splice(i, 1); pintaTablas(); cambio();
+                }));
+            });
+            var nuevoAro = boton('+ aro de suelo', 'Añadir aro de suelo', function () {
+                var h = huecoLibre(d);
+                d.marcas.push({ tipo: 'aro', x: h.x, y: h.y });
+                pintaTablas();
+                cambio();
+            });
+            nuevoAro.disabled = d.marcas.length >= 24;
+            smat.appendChild(nuevoAro);
+
             var sb = seccion('Balón al empezar'); var pb = selectorJugador(d.balon_inicio.portador, true, function (v) {
-                if (v) d.balon_inicio = { portador: v }; else d.balon_inicio = {}; cambio();
-            }); sb.appendChild(pb);
+                if (v === '@1' || v === '@2') d.balon_inicio = { por_jugador: Number(v.slice(1)) };
+                else d.balon_inicio = v ? { portador: v } : {};
+                cambio();
+            });
+            [1, 2].forEach(function (n) {
+                var opt = el('option', null, n === 1 ? 'Un balón por jugador' : 'Dos balones por jugador');
+                opt.value = '@' + n;
+                pb.appendChild(opt);
+            });
+            if (d.balon_inicio.por_jugador) pb.value = '@' + d.balon_inicio.por_jugador;
+            if (d.balon_inicio.portadores) {
+                var varios = el('option', null, d.balon_inicio.portadores.join(', '));
+                varios.value = '@varios';
+                varios.disabled = true;
+                pb.appendChild(varios);
+                pb.value = varios.value;
+            }
+            sb.appendChild(pb);
 
             var sm = seccion('Movimientos (en este orden)');
             d.movimientos.forEach(function (m, i) {
@@ -199,18 +253,24 @@
         function renombra(j, nuevo) {
             var d = actual(), viejo = j.id; j.id = nuevo;
             if (d.balon_inicio.portador === viejo) d.balon_inicio.portador = nuevo;
+            if (d.balon_inicio.portadores) d.balon_inicio.portadores = d.balon_inicio.portadores.map(p => p === viejo ? nuevo : p);
             d.movimientos.forEach(function (m) { if (m.de === viejo) m.de = nuevo; if (m.a === viejo) m.a = nuevo; });
         }
         function quita(clave, i) {
             var d = actual(), id = d[clave][i].id;
             d[clave].splice(i, 1);
             if (d.balon_inicio.portador === id) d.balon_inicio = {};
+            if (d.balon_inicio.portadores) {
+                d.balon_inicio.portadores = d.balon_inicio.portadores.filter(p => p !== id);
+                if (!d.balon_inicio.portadores.length) d.balon_inicio = {};
+            }
             d.movimientos = d.movimientos.filter(function (m) { return m.de !== id && m.a !== id; });
             pintaTablas(); cambio();
         }
         function sinOrden(d) {          // el JSON que se guarda: «orden» según la posición en la lista
             var c = copia(d);
             c.movimientos.forEach(function (m, i) { m.orden = i + 1; });
+            if (!c.marcas.length) delete c.marcas;
             return c;
         }
 
@@ -246,6 +306,9 @@
             d.jugadores_ataque.forEach(function (j) { out.push({ p: j, px: aPx(d, j), prio: 0 }); });
             d.jugadores_defensa.forEach(function (j) { out.push({ p: j, px: aPx(d, j), prio: 0 }); });
             d.conos.forEach(function (c) { out.push({ p: c, px: aPx(d, c), prio: 1 }); });
+            d.marcas.forEach(function (m) {
+                out.push({ p: m, px: aPx(d, m), prio: 1, radio: m.tipo === 'aro' ? 36 : RADIO_CLIC });
+            });
             d.movimientos.forEach(function (m) { if (m.a_pos) out.push({ p: m.a_pos, px: aPx(d, m.a_pos), prio: 2 }); });
             return out;
         }
@@ -253,8 +316,12 @@
             var svg = refs.vista.querySelector('svg'); if (!svg || ev.button > 0) return;
             var d = actual(), g = GEO[d.tipo], pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
             var q = pt.matrixTransform(svg.getScreenCTM().inverse());
-            var mejor = null, md = RADIO_CLIC;
-            puntos(d).forEach(function (c) { var dist = Math.hypot(c.px.x - q.x, c.px.y - q.y) + c.prio * 0.01; if (dist < md) { md = dist; mejor = c; } });
+            var mejor = null, md = Infinity;
+            puntos(d).forEach(function (c) {
+                var distancia = Math.hypot(c.px.x - q.x, c.px.y - q.y);
+                var criterio = distancia + c.prio * 0.01;
+                if (distancia < (c.radio || RADIO_CLIC) && criterio < md) { md = criterio; mejor = c; }
+            });
             if (!mejor) return;
             ev.preventDefault();
             arrastre = { c: mejor, svg: svg, g: g };

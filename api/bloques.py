@@ -116,11 +116,17 @@ _CAB_FIN = re.compile(r"^\*{0,2}\s*(?:PARTE PRINCIPAL|DESCANSO)", re.IGNORECASE)
 # el modelo a veces pone la cabecera entera en negrita: «**Ejercicio 3: nombre**»
 _CAB_EJERCICIO = re.compile(r"^\*{0,2}\s*Ejercicio\s+(\d+(?:\.\d+)?)\b")
 _CAB_FUNDAMENTOS = re.compile(r"^(?:\*{2}fundamentos\*{2}|fundamentos)\s*:?\s*(.*)$", re.IGNORECASE)
+_TITULO_MARKDOWN = re.compile(r"^(?:Ejercicio\s+\d+(?:\.\d+)?:\s*)?#{1,6}\s+", re.IGNORECASE)
+_ECO_PLANTILLA = re.compile(r"^(?:Ejercicio\s+\d+:\s*)?\**Ejercicios (?:de la sesi[oó]n|con ficha del entrenador)\b", re.I)
 
 
 def _cabecera(linea: str):
     """('clave', resto_de_la_linea) si la línea abre un bloque de la sesión; ('fin', '') si
     cierra el bloque en curso sin abrir otro; None si es una línea normal."""
+    # A model may restart the numbering in a Markdown heading after our continuation prefix.
+    linea = _TITULO_MARKDOWN.sub("", linea)
+    if _ECO_PLANTILLA.match(linea):
+        return "fin", ""
     if _CAB_CALENTAMIENTO.match(linea):
         return "calentamiento", ""
     if _CAB_VUELTA.match(linea):

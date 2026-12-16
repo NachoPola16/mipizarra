@@ -1,0 +1,8 @@
+# Explicit local development overlay. Use with -f docker-compose.yml -f docker-compose.dev.yml.
+services:
+  api:
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ./api:/app
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8090", "--reload"]

@@ -1,13 +1,29 @@
 # How to update the rules
 
-The rules reach the AI through two complementary channels:
+The API retrieves original Markdown summaries from `reglamento_md`. Official PDFs are
+reference material for human reviewers. Compose keeps them outside the API container.
+Dropping a PDF into a local folder has no effect on answers.
 
-| Layer | Where | In the repository | Purpose |
-|---|---|---|---|
-| **`.md` summaries** | `data/reglamento/<scope>/*.md` | Yes | Short, curated text: what the model reads first (collection `reglamento_md`). |
-| **Official PDF documents** | `data/pdfs/coleccion_reglamento/` | No (local folder, ignored by git) | Optional layer with the long detail (collection `reglamento`). |
+## First upgrade to a versioned index
 
-The AI works with the `.md` files alone. The PDFs add precision but are not required, and are not published.
+Add each rules document to `data/reglamento/indice.json` with its relative path, authority,
+status and effective dates. Use `historico` for past seasons and `provisional` for drafts.
+Only `definitivo` and `referencia` records within their date range are retrieved.
+Without current local evidence the answer must explicitly distinguish general rules.
+
+The previous index lacks these fields. Before replacing the API, build the candidate image
+and run the indexer in a one-off container with the new code and the intended private volumes.
+Keep the existing service and a verified backup available during the upgrade.
+
+```bash
+docker compose build api
+docker compose run --rm --no-deps api python /app/tools/indexar_colecciones.py
+docker compose run --rm --no-deps api python -c 'from main import disponibilidad; disponibilidad()'
+```
+
+The deployment check fails closed until the catalogue and new index are readable. Returning
+to a legacy index also requires the previous API image. Reverting the pointer alone cannot
+add missing validity metadata.
 
 ## Scopes: general or an autonomous community
 
@@ -22,29 +38,27 @@ The selector is built automatically from the folders: **adding a community means
 with at least one `.md`. The displayed name comes from `NOMBRES_AMBITO` in `api/config.py` (e.g.
 `"aragon": "Aragón"`); if missing, it is derived from the folder name.
 
-Local PDFs follow the same convention: loose PDFs in `data/pdfs/coleccion_reglamento/` are general, and
-those of a community go in a subfolder with its name (`.../coleccion_reglamento/aragon/`).
-
 ### Adding an autonomous community
 
 1. Create `data/reglamento/<community>/` (lowercase, no accents or spaces: `castilla_y_leon`).
 2. Write one or more `.md` files in it with its rules, in your own words. Always state in the text which
    season it covers and remind readers that rules are updated every year.
-3. (Optional) Add the accented name to `NOMBRES_AMBITO` and the local PDFs to its subfolder.
-4. Reindex and restart (see below). The community appears in the selector by itself.
+3. Add the document to `data/reglamento/indice.json` and optionally add a display name to `NOMBRES_AMBITO`.
+4. Reindex and restart. Check the selector and test a question against the new scope.
 
 ## Steps when a new version of the rules comes out
 
-1. **Download the official document** (the international federation publishes the full rulebook and a
-   summary of changes every summer, valid from 1 October; regional federations publish each season's
-   competition rules) and put it in `data/pdfs/coleccion_reglamento/` (or in the community's subfolder).
-   If the PDF is copy-protected, install `cryptography` in the project's virtual environment so it can be read.
-2. **Write or update the summary in `data/reglamento/<scope>/`:** a file with the changes in your own
-   words, stating since when they apply. Then fix the key rules where something has become obsolete.
-3. **Update the `/reglamento` prompt** in `api/prompts.py` only if the change is large (for example, a
-   foul that disappears): the small model tends to repeat the old rule if it sees both.
-4. **Remove or set aside the old PDFs** that contradict the new rule, so they are not retrieved in searches.
-5. **Reindex:** `docker exec mipizarra-api python /app/tools/indexar_colecciones.py` and restart the API.
+1. Check the official document, applicable competition, age group and effective dates.
+2. Update the original summary under `data/reglamento/<scope>/`. Keep the FIBA timeout
+   section and other identifiers used by `api/reglamento.py` in sync with the code.
+3. Update the manifest. Retire superseded documents and check the new status and dates.
+4. Review the answer guards and prompts for any obsolete wording.
+5. **Reindex:** run `docker exec mipizarra-api python /app/tools/indexar_colecciones.py`.
+   The command builds and validates both collections in a new directory inside the Chroma volume.
+   Restart the API after successful publication. The running process continues using the generation
+   it opened at startup. To roll back, run the same command with `--rollback`, then restart the API.
+   Use the embedding model recorded for the published generation. A fresh sample installation
+   without private theory documents can use `--permitir-teoria-vacia`.
 6. **Protect the change with a test:** add a question to `CASOS_REGLAMENTO` in `tools/regresion.py` (with
    `"ambito"` if it belongs to a community) and adjust the counts in `tests/test_regresion_arnes.py`.
 

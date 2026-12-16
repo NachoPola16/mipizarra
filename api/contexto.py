@@ -10,17 +10,30 @@ from colecciones import COLECCIONES_PDF
 from config import (
     AMBITO_GENERAL, CHROMA_DB_DIR, EMBED_MODEL, NOMBRES_AMBITO, OLLAMA_URL, REGLAMENTO_DIR, _AMBITO_RE,
 )
-from modelo_indice import desajuste
+from modelo_indice import desajuste, leer_marca, ruta_activa
+from vigencia_reglamento import filtro_reglamento_vigente
 
 logger = logging.getLogger(__name__)
 
 # Inicialización única al arrancar el módulo
 _embed_model = OllamaEmbedding(model_name=EMBED_MODEL, base_url=OLLAMA_URL)
-_chroma      = chromadb.PersistentClient(path=CHROMA_DB_DIR)
 
-_aviso_modelo = desajuste(CHROMA_DB_DIR, EMBED_MODEL)
-if _aviso_modelo:
-    logger.warning(_aviso_modelo)
+
+def _abrir_indice(ruta_db: str, modelo: str):
+    try:
+        ruta = ruta_activa(ruta_db)
+        aviso = desajuste(ruta, modelo)
+        if aviso:
+            logger.warning(aviso)
+            if leer_marca(ruta) is not None:
+                return None
+        return chromadb.PersistentClient(path=str(ruta))
+    except (OSError, ValueError):
+        logger.exception("No se puede abrir la generación activa de ChromaDB")
+        return None
+
+
+_chroma = _abrir_indice(CHROMA_DB_DIR, EMBED_MODEL)
 
 
 # ─── Ámbitos de reglamento ───────────────────────────────────────────────
@@ -51,22 +64,42 @@ def normalizar_ambito(ambito) -> str:
 
 
 # ─── ChromaDB / PDFs ─────────────────────────────────────────────────────
+class FalloRecuperacion(RuntimeError):
+    """The document index could not be queried."""
+
+
+def comprobar_indice():
+    """Check readiness without sending text to the model."""
+    if _chroma is None:
+        raise FalloRecuperacion("Índice inaccesible")
+    try:
+        reglas = _chroma.get_collection("reglamento_md")
+        _chroma.get_collection("teoria_md")
+        if not reglas.count() or (reglas.metadata or {}).get("vigencia_version") != 1:
+            raise ValueError("Reindex required")
+    except Exception as exc:
+        raise FalloRecuperacion("Reindexa la biblioteca documental antes del despliegue") from exc
+
+
 def consultar_coleccion(nombre: str, consulta: str, n_resultados: int = 4, where: dict | None = None) -> str:
     if nombre in COLECCIONES_PDF:
         return ""          # los PDF de terceros están aislados: la IA solo ve documentos propios (.md)
+
     try:
+        if _chroma is None:
+            raise RuntimeError("No hay índice disponible")
         coleccion = _chroma.get_collection(nombre)
-    except Exception:
-        return ""
-
-    if coleccion.count() == 0:
-        return ""
-
-    try:
+        total = coleccion.count()
+        if total == 0:
+            return ""
+        if nombre == "reglamento_md":
+            if (coleccion.metadata or {}).get("vigencia_version") != 1:
+                raise RuntimeError("El índice de reglamento requiere reindexación")
+            where = filtro_reglamento_vigente(where)
         embedding  = _embed_model.get_text_embedding(consulta)
         kwargs = dict(
             query_embeddings=[embedding],
-            n_results=min(n_resultados, coleccion.count()),
+            n_results=min(n_resultados, total),
             include=["documents", "metadatas"],
         )
         if where:
@@ -79,7 +112,7 @@ def consultar_coleccion(nombre: str, consulta: str, n_resultados: int = 4, where
 
     except Exception as e:
         logger.warning(f"Error consultando coleccion '{nombre}': {e}")
-        return ""
+        raise FalloRecuperacion("No se pudo consultar la biblioteca documental") from e
 
 
 def construir_contexto_teoria(objetivo: str, edad: str, presupuesto_por_coleccion: int = 900) -> str:
@@ -99,7 +132,10 @@ def construir_contexto_teoria(objetivo: str, edad: str, presupuesto_por_coleccio
         "reglamento_md": ("REGLAMENTO",                     presupuesto_por_coleccion, {"ambito": AMBITO_GENERAL}),
     }
     for nombre, (etiqueta, presupuesto, filtro) in mapeo.items():
-        fragmento = consultar_coleccion(nombre, consulta, n_resultados=4, where=filtro)
+        try:
+            fragmento = consultar_coleccion(nombre, consulta, n_resultados=4, where=filtro)
+        except FalloRecuperacion:
+            continue
         if fragmento:
             partes.append(f"--- {etiqueta} ---\n{fragmento[:presupuesto]}")
 

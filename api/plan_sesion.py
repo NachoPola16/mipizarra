@@ -33,6 +33,7 @@ class PlanDeTiempos:
     t_vuelta: int
     t_descanso: int
     duraciones: tuple[int, ...]      # minutos de cada ejercicio de la parte principal, en orden
+    t_cambios: int = 0
 
 
 def _redondear_5(minutos: float, minimo: int = 5) -> int:
@@ -62,4 +63,4 @@ def plan_de_tiempos(duracion: int, edad: str) -> PlanDeTiempos:
 
     base, extra = divmod(unidades, n)
     duraciones = tuple((base + (1 if i < extra else 0)) * 5 for i in range(n))
-    return PlanDeTiempos(t_calentamiento, t_vuelta, t_descanso, duraciones)
+    return PlanDeTiempos(t_calentamiento, t_vuelta, t_descanso, duraciones, max(0, t_parte - sum(duraciones)))

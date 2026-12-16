@@ -4,4 +4,7 @@
 pytest
 fastapi==0.162.0
 slowapi==0.1.10
-requests
+-r frontend/requirements.txt
+httpx
+PyYAML
+pypdf
