@@ -7,6 +7,11 @@ the goal blank for an automatic theme. To work on something specific, try
 “Pase y recepción, media pista, sin defensores”. Check the proposed focus before
 printing, especially when the library has few cards for your group.
 
+Say what equipment you lack with the **Material** menu, or in the goal itself
+(“sin conos”, “no tengo petos”, “solo tengo balones”). Balls and baskets are assumed.
+Library cards that require it are skipped. A card may still name it as an alternative or
+a variant, and text written by the model is only asked to avoid it: read before printing.
+
 1. Read the warnings. Check that the time includes changes of equipment and rest.
 2. Count the players and balls in each phase. Check that queues, available baskets,
    floor hoops and cones match your setup.
@@ -17,7 +22,7 @@ printing, especially when the library has few cards for your group.
 
 ## Draw and save your own drill
 
-Open `/jugadas/?modo=ejercicio` after signing in. Start from a blank board or a template.
+Open **Crear ejercicio** (`/ejercicios/nuevo/`) after signing in. Start from a blank board or a template.
 Try “Pasa y ocupa el aro libre” to practice moving after a pass. The 3-on-2 template
 against the first line of a 2-3 zone is a starting point for older groups.
 
@@ -26,6 +31,9 @@ against the first line of a 2-3 zone is a starting point for older groups.
   Split complex movements into phases and play them back. Use defense mode to skip the final shot.
 - Save to your account. Export JSON to keep an editable copy with the drill sheet.
   PNG and GIF capture the board. Print to PDF to include the coaching notes.
+
+After saving, printing or downloading, the browser Back button leaves a blank board for
+the next drill; **Nuevo ejercicio** does the same. Plays and drills keep separate saved lists.
 
 A personal drill stays separate from the shared exercise library. To make a drill available
 to the planner, an administrator must review and enter a [library card](administracion-fichas.md).
