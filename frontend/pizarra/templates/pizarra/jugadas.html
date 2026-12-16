@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Pizarra de jugadas — MiPizarra</title>
+<title>{% if modo == 'ejercicio' %}Crear ejercicio{% else %}Pizarra de jugadas{% endif %} — MiPizarra</title>
 <meta name="description" content="Pizarra de jugadas de baloncesto: dibuja por fases, reproduce con las flechas trazándose en directo y exporta a imagen, PDF o archivo.">
 <meta name="robots" content="noindex, nofollow">
 {% include 'pizarra/_pwa.html' %}
@@ -11,14 +11,14 @@
 <link rel="stylesheet" href="{% static 'pizarra/css/theme.css' %}">
 <link rel="stylesheet" href="{% static 'pizarra/css/jugadas.css' %}">
 </head>
-<body data-usuario="{{ usuario }}"{% if es_admin %} data-admin="1"{% endif %}>
+<body data-usuario="{{ usuario }}" data-modo="{{ modo }}"{% if es_admin %} data-admin="1"{% endif %}>
 <a class="skip" href="#pista">Ir a la pista</a>
-{% include 'pizarra/_cabecera.html' with seccion='jugadas' %}
+{% include 'pizarra/_cabecera.html' with seccion=modo|default:'jugadas' %}
 
 <main id="contenido">
-    <h1 id="titulo-editor">Pizarra de jugadas</h1>
-    <p class="sub" id="intro-editor">Dibuja una jugada fase a fase, reprodúcela viendo cómo se trazan las flechas y los jugadores las siguen, y llévatela en imagen, PDF o archivo. {% if usuario %}Lo que guardes queda en tu cuenta.{% else %}Todo se queda en tu navegador.{% endif %}</p>
-    <p class="atajos-ejercicio" hidden><a href="#editor-ficha">Completar ficha</a><a href="#plantillas">Elegir plantilla</a></p>
+    <h1 id="titulo-editor">{% if modo == 'ejercicio' %}Crear ejercicio{% else %}Pizarra de jugadas{% endif %}</h1>
+    <p class="sub" id="intro-editor">{% if modo == 'ejercicio' %}Dibuja el ejercicio por fases, completa la ficha y guárdalo, imprímelo o descárgalo. {% else %}Dibuja una jugada fase a fase, reprodúcela viendo cómo se trazan las flechas y los jugadores las siguen, y llévatela en imagen, PDF o archivo. {% endif %}{% if usuario %}Lo que guardes queda en tu cuenta.{% else %}Todo se queda en tu navegador.{% endif %}</p>
+    {% if modo == 'ejercicio' %}<p class="atajos-ejercicio"><a href="#editor-ficha">Completar ficha</a><a href="#plantillas">Elegir plantilla</a></p>{% endif %}
     <ol class="pasos" aria-label="Cómo se usa">
         <li><strong>Coloca</strong> atacantes, defensores y balón.</li>
         <li><strong>Dibuja</strong> pases, botes, cortes y bloqueos arrastrando desde cada jugador.</li>
@@ -90,10 +90,10 @@
 
         <aside class="lateral" aria-label="Opciones">
             <div class="caja">
-                <h2 id="editor-ficha">Jugada o ejercicio</h2>
+                <h2 id="editor-ficha">{% if modo == 'ejercicio' %}Ejercicio{% else %}Jugada{% endif %}</h2>
                 <label for="nombre">Nombre</label>
                 <input type="text" id="nombre" maxlength="80" autocomplete="off" placeholder="Ej.: Entrada 2c1 al aro">
-                <details id="ficha-ejercicio">
+                <details id="ficha-ejercicio"{% if modo == 'ejercicio' %} open{% else %} hidden{% endif %}>
                     <summary>Ficha del ejercicio</summary>
                     <label for="ej-objetivo">Objetivo</label>
                     <input type="text" id="ej-objetivo" maxlength="160" placeholder="Proteger el balón al cambiar de mano">
@@ -120,11 +120,12 @@
                     <option value="cinco-fuera">5 fuera (cinco jugadores abiertos)</option>
                     <option value="4-1">4 fuera 1 dentro</option>
                     <option value="2c1">2 contra 1</option>
-                    <option value="aros">Ejercicio · Pasa y ocupa el aro libre</option>
-                    <option value="frente-zona">Ejercicio · 3c2 ante zona 2-3</option>
+                    {% if modo == 'ejercicio' %}<option value="aros">Ejercicio · Pasa y ocupa el aro libre</option>
+                    <option value="frente-zona">Ejercicio · 3c2 ante zona 2-3</option>{% endif %}
                 </select>
                 <div class="fila">
                     <button type="button" id="btn-guardar" class="primario">Guardar</button>
+                    <button type="button" id="btn-otro">{% if modo == 'ejercicio' %}Nuevo ejercicio{% else %}Nueva jugada{% endif %}</button>
                     {% if es_admin %}<button type="button" id="btn-bib-guardar" hidden>Guardar en la biblioteca</button>
                     <button type="button" id="btn-bib-nueva" hidden>Añadir a la biblioteca como nueva</button>
                     <button type="button" id="btn-bib-restaurar" hidden>Restaurar la original</button>{% endif %}
@@ -135,7 +136,7 @@
             </div>
             <div class="caja">
                 <h2>{% if usuario %}Guardadas en tu cuenta{% else %}Guardadas en este navegador{% endif %}</h2>
-                <label for="guardadas" class="sr-only">Jugadas guardadas</label>
+                <label for="guardadas" class="sr-only">{% if modo == 'ejercicio' %}Ejercicios guardados{% else %}Jugadas guardadas{% endif %}</label>
                 <select id="guardadas" style="width:100%"></select>
                 <div class="fila">
                     <button type="button" id="btn-abrir">Abrir</button>
@@ -147,7 +148,7 @@
                 {% if usuario %}
                 <p class="nota">Se guardan en el servidor, ligadas a tu cuenta: no se pierden al limpiar el navegador.</p>
                 {% else %}
-                <p class="nota">Si limpias los datos del navegador se pierden; usa «Exportar» para tener copia o <a href="{% url 'entrar' %}?next={% url 'jugadas' %}">entra con tu cuenta</a> para guardarlas en el servidor.</p>
+                <p class="nota">Si limpias los datos del navegador se pierden; usa «Exportar» para tener copia o <a href="{% url 'entrar' %}?next={{ request.path }}">entra con tu cuenta</a> para guardarlas en el servidor.</p>
                 {% endif %}
             </div>
             <div class="caja">
@@ -169,9 +170,9 @@
             </div>
         </aside>
     </div>
-    <section id="biblioteca" class="biblioteca" aria-labelledby="bib-titulo">
+    <section id="biblioteca" class="biblioteca" aria-labelledby="bib-titulo"{% if modo == 'ejercicio' %} hidden{% endif %}>
         <div class="bib-cab">
-            <h2 id="bib-titulo">Biblioteca de jugadas</h2>
+            <h2 id="bib-titulo">Biblioteca de {% if modo == 'ejercicio' %}ejercicios{% else %}jugadas{% endif %}</h2>
             <div class="bib-filtros" role="group" aria-label="Filtrar por categoría">
                 <button type="button" class="chip" data-edad="" aria-pressed="true">Todas</button>
                 <button type="button" class="chip" data-edad="U10" aria-pressed="false">U10</button>

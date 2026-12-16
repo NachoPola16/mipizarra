@@ -2,7 +2,7 @@
 el JavaScript (`tr('...')`); lo que no está aquí se muestra en español. Inglés americano.
 
 Alcance de esta primera fase: cabecera, página principal (sesión y reglamento) y pantalla de entrada. Siguen en
-español: Jugadas, Fichas, las páginas legales, los ejemplos (chips) y todo lo que genera el servidor (sesiones,
+español: Jugadas, Fichas, las páginas legales y todo lo que genera el servidor (sesiones,
 respuestas de reglamento, textos de las fichas)."""
 
 TEXTOS_EN = {
@@ -52,6 +52,15 @@ TEXTOS_EN = {
     "Hasta 4": "Up to 4", "Hasta 6": "Up to 6", "Hasta 8": "Up to 8", "Hasta 10": "Up to 10",
     "Hasta 12": "Up to 12", "Hasta 14": "Up to 14", "Hasta 16": "Up to 16",
     "Número máximo de jugadores": "Maximum number of players",
+    "Material: todo": "Equipment: all",
+    "Material disponible": "Available equipment",
+    "Desmarca lo que no tengas. Balones y canastas se dan por hechos.": "Untick what you don't have. Balls and baskets are assumed.",
+    "Conos": "Cones", "Aros de suelo": "Floor hoops", "Petos": "Pinnies", "Picas o churros": "Poles or pool noodles",
+    "Escudos o colchonetas": "Pads or mats", "Escalera de agilidad": "Agility ladder", "Cuerdas o cinta": "Ropes or tape",
+    "Pañuelos o colas": "Tag belts", "Pelotas de tenis": "Tennis balls", "Globos": "Balloons", "Sillas": "Chairs",
+    # ejemplos: se muestra traducido, pero lo que rellena el cuadro sigue en español (las sesiones se generan en español)
+    "Tiro en suspensión": "Jump shot", "Defensa de bloqueo directo": "Pick-and-roll defense",
+    "Transición rápida": "Fast break", "Manejo de balón": "Ball handling",
     "Descripción del entrenamiento": "Practice description",
     "Opcional. Por ejemplo, tiro tras recepción y rebote.": "Optional. For example, catch-and-shoot and rebounding.",
     "Generar diagramas": "Generate diagrams",
@@ -129,6 +138,8 @@ JS_EN = {
     "Corrigiendo {i}/{n}…": "Editing {i}/{n}…",
     "Error corrigiendo \"{nombre}\": {msg}": "Error editing \"{nombre}\": {msg}",
     "Aplicar cambio": "Apply change",
+    "Material: todo": "Equipment: all",
+    "Material: sin {lista}": "Equipment: no {lista}",
     "No hay sesión": "No session",
     "Generando PDF…": "Generating PDF…",
     "Error generando PDF": "Error generating the PDF",

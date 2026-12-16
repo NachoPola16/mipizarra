@@ -28,6 +28,7 @@ from ejercicios import (
     BALANCE, TECNICA, _centrada_en, pide_balance, temas_del_objetivo,
     quitar_conceptos_de_otra_edad, temas_sin_cubrir,
 )
+from material import MATERIAL, frase_prompt, leer_objetivo, limitar_por_material, mencionado
 from lineas_rojas import (
     CATEGORIAS_MINIBASKET, aviso_pedido, aviso_pedido_no_incluido, instruccion_prompt, pedidos_presentes,
     terminos_pedidos, violaciones,
@@ -675,12 +676,15 @@ def _plan_automatico(biblioteca, edad, n, semilla):
 
 
 def generar_sesion(edad: str, duracion: int, objetivo: str, max_jugadores: int | None = None,
-                   semilla: int | None = None) -> dict:
+                   semilla: int | None = None, sin_material=()) -> dict:
+    # lo que no hay (filtros o frases como «sin conos») sale de las fichas; las frases no cuentan para elegir tema
+    objetivo, falta_texto = leer_objetivo(objetivo)
+    falta = falta_texto | (set(sin_material) & set(MATERIAL))
     objetivo, quitados = quitar_conceptos_de_otra_edad(objetivo, edad)
     plan = plan_de_tiempos(duracion, edad)
     n = len(plan.duraciones)
     # azar: mismos parámetros, distinta elección de fichas entre los empates (misma calidad y arco)
-    biblioteca = limitar_por_jugadores(cargar_ejercicios(), max_jugadores)
+    biblioteca = limitar_por_material(limitar_por_jugadores(cargar_ejercicios(), max_jugadores), falta)
     if semilla is None:
         semilla = random.randrange(2 ** 32)
     logger.info("Selección de fichas con semilla %s", semilla)
@@ -710,7 +714,7 @@ def generar_sesion(edad: str, duracion: int, objetivo: str, max_jugadores: int |
     plantilla = _plantilla_modelo(huecos, t_calent, t_vuelta, con_calentamiento=ficha_calent is None)
     # Lo que el entrenador pide expresamente en el objetivo se hace, con aviso (igual que en el ejercicio suelto).
     permitidos = terminos_pedidos(objetivo, edad)
-    prohibido = _restricciones_prompt(objetivo, edad, permitidos)
+    prohibido = _restricciones_prompt(objetivo, edad, permitidos) + frase_prompt(falta)
 
     inicios, claves_modelo, inicio_respuesta = _apartados_del_modelo(
         huecos, t_calent, t_vuelta, con_calentamiento=ficha_calent is None)
@@ -749,6 +753,12 @@ def generar_sesion(edad: str, duracion: int, objetivo: str, max_jugadores: int |
                           f"{', '.join(encontradas)}")
         if malas:
             logger.warning("Piezas omitidas tras el reintento: %d", len(malas))
+
+        for clave, pieza in bloques.items():
+            usado = mencionado(pieza, falta)
+            if usado:
+                avisos.append(f"{_nombre_de_pieza(clave)} menciona material que no tienes "
+                              f"({', '.join(usado)}): cámbialo antes de usarlo")
 
         # Los fundamentos los componen las fichas, no el modelo: solo lo que de verdad se desarrolla en los ejercicios
         if reserva:

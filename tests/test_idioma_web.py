@@ -45,8 +45,16 @@ GUION = textwrap.dedent('''
     assert 'aria-current="true">EN<' in html and "?lang=es" in html
     assert "write the goal in Spanish" in html
     assert "Checking the rules" in html         # ...que sí está, con la traducción
-    # lo que no está en el catálogo se queda en español en vez de romperse
-    assert "Tiro en suspensión" in html
+    # las sugerencias se muestran en inglés, pero rellenan el cuadro en español (la generación es en español)
+    assert 'data-fill="Tiro en suspensión">Jump shot</button>' in html
+    assert "Equipment: all" in html
+
+    # «Crear ejercicio» es su propia página; la de jugadas no enseña la ficha, y el enlace antiguo redirige
+    r = c.get("/jugadas/?modo=ejercicio", **H)
+    assert r.status_code == 302 and r["Location"] == "/ejercicios/nuevo/"
+    ejercicio, jugadas = c.get("/ejercicios/nuevo/", **H).content.decode(), c.get("/jugadas/", **H).content.decode()
+    assert 'data-modo="ejercicio"' in ejercicio and '<details id="ficha-ejercicio" open>' in ejercicio
+    assert '<details id="ficha-ejercicio" hidden>' in jugadas and "Ejercicio · Pasa" not in jugadas
 
     # una cookie inválida o un parámetro inválido no cambian nada
     c.cookies["lang"] = "fr"

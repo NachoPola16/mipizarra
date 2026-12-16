@@ -24,13 +24,13 @@ async function main() {
         page.on('pageerror', (err) => errors.push(err.message));
         await page.addInitScript(() => { window.print = () => {}; });
 
-        const saved = { id: 1, nombre: play.nombre, revision: 'a'.repeat(64), datos: play };
+        const saved = { id: 1, nombre: play.nombre, revision: 'a'.repeat(64), datos: play, ejercicio: true };
         const posts = [];
         await page.route('http://mipizarra.test/**', async (route) => {
             const url = new URL(route.request().url());
-            if (url.pathname === '/jugadas/') return route.fulfill({ path: html });
+            if (url.pathname === '/ejercicios/nuevo/') return route.fulfill({ path: html });
             if (url.pathname === '/jugadas/biblioteca.json') {
-                return route.fulfill({ json: [{ ...play, id: 'j_001', edades: ['U16'], descripcion: 'Saque.' }] });
+                return route.fulfill({ json: [{ ...play, id: 'j_001', ejercicio: {}, edades: ['U16'], descripcion: 'Saque.' }] });
             }
             if (url.pathname === '/jugadas/guardadas/') {
                 if (route.request().method() === 'GET') return route.fulfill({ json: { jugadas: [saved] } });
@@ -49,7 +49,7 @@ async function main() {
             return route.fulfill({ status: 404 });
         });
 
-        await page.goto('http://mipizarra.test/jugadas/?modo=ejercicio');
+        await page.goto('http://mipizarra.test/ejercicios/nuevo/');
         assert.equal(await page.locator('#ej-objetivo').isVisible(), true);
         await page.locator('#bib-lista button').first().click();
         const board = page.locator('#pista');
@@ -145,6 +145,18 @@ async function main() {
         assert.equal(await board.locator('[data-pieza^="A"]').count(), 3);
         await page.locator('#btn-fase-sig').click();
         assert.match(await page.locator('#fase-etq').textContent(), /2 de 2/);
+
+        // «Nuevo ejercicio» deja el editor en blanco y «Atrás» devuelve el anterior sin salir de la página
+        await Promise.all([answer(/cambios sin guardar/, true), page.locator('#btn-otro').click()]);
+        assert.equal(await page.locator('#ej-objetivo').inputValue(), '');
+        assert.equal(await board.locator('[data-pieza]').count(), 0);
+        await page.goBack();
+        await page.waitForFunction(() => document.querySelector('#ej-objetivo').value !== '');
+        assert.equal(await board.locator('[data-pieza^="A"]').count(), 3);
+        // tras imprimir (dar por terminado), «Atrás» deja el editor en blanco para otro
+        await page.locator('#btn-imprimir').click();
+        await Promise.all([answer(/cambios sin guardar/, true), page.goBack()]);
+        await page.waitForFunction(() => document.querySelector('#ej-objetivo').value === '');
         assert.deepEqual(errors, []);
     } finally {
         await browser.close();

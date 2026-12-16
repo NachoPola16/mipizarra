@@ -380,7 +380,6 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas, *, formato='
     from fpdf import FPDF
 
     NARANJA = (232, 117, 44)
-    NARANJA_OSCURO = (180, 74, 12)
     TINTA = (27, 27, 31)
     GRIS = (107, 98, 87)
     LINEA = (225, 219, 208)
@@ -491,7 +490,7 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas, *, formato='
         asegurar(28)
         pdf.ln(3)
         pdf.set_font('Sora', 'B', 12.5)
-        pdf.set_text_color(*NARANJA_OSCURO)
+        pdf.set_text_color(*TINTA)
         pdf.set_x(ML)
         pdf.multi_cell(ANCHO, 7, titulo, align='L')
         pdf.set_draw_color(*NARANJA)
@@ -704,7 +703,7 @@ def _generar_pdf(sesion_texto, edad, objetivo, duracion, diagramas, *, formato='
             asegurar(min(necesario, pdf.h - MARGEN_INFERIOR - 25))
             pdf.ln(2.5)
             pdf.set_font('InterSB', '', 7.5)
-            pdf.set_text_color(*NARANJA_OSCURO)
+            pdf.set_text_color(*TINTA)
             pdf.set_x(ML)
             pdf.cell(ANCHO, 4.2, rotulo.upper(), new_x='LMARGIN', new_y='NEXT')
             pdf.set_font('Sora', 'B', 12.5)

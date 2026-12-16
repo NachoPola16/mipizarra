@@ -30,6 +30,7 @@ from diagram_renderer import render_diagram, render_all_diagrams
 from cliente_modelo import FalloModelo
 from contexto import FalloRecuperacion, comprobar_indice
 import fichas_edicion
+from material import material_de
 import reemplazo_fichas
 from revision_mecanica import revisar as revisar_ficha
 from i18n_fichas import CLAVE_SINCRONIA, IDIOMA_BASE, IDIOMAS, hash_es, ingles_desfasado, localizar
@@ -221,6 +222,7 @@ class SesionRequest(BaseModel):
     objetivo:          str  = Field(default="", max_length=MAX_OBJETIVO_LEN)
     generar_diagramas: bool = True
     max_jugadores:     Optional[int] = Field(default=None, ge=2, le=40)   # solo fichas que se puedan hacer con tantos o menos
+    sin_material:      list[str] = Field(default_factory=list, max_length=20)  # material que no hay (api/material.py)
 
 
 class EjercicioRequest(BaseModel):
@@ -366,6 +368,7 @@ def admin_listar_fichas(request: Request):
     # «modificadas»: las que tienen una versión anterior a la que volver (ver fichas_edicion.py)
     return {"fichas": base, "modificadas": [i for i in modificadas if i in ids],
             "revisiones": {f["id"]: fichas_edicion.revision(f) for f in base},
+            "material": {f["id"]: sorted(material_de(f)) for f in base},
             "desfasadas": [f["id"] for f in base if ingles_desfasado(f)]}      # español cambiado tras revisar el inglés
 
 
@@ -619,7 +622,8 @@ def generar_entrenamiento(request: Request, req: SesionRequest):
 
     try:
         resultado = generar_sesion(edad=edad, duracion=req.duracion, objetivo=req.objetivo,
-                                  max_jugadores=req.max_jugadores, semilla=req.semilla)
+                                  max_jugadores=req.max_jugadores, semilla=req.semilla,
+                                  sin_material=req.sin_material)
     except FalloModelo as exc:
         raise HTTPException(status_code=exc.estado, detail=str(exc)) from exc
     except Exception:

@@ -27,7 +27,7 @@ def test_saque_visible_y_edicion_protegida(tmp_path):
     script = (
         "import django; django.setup(); "
         "from django.template.loader import render_to_string; "
-        "print(render_to_string('pizarra/jugadas.html', {'usuario': 'entrenador'}))"
+        "print(render_to_string('pizarra/jugadas.html', {'usuario': 'entrenador', 'modo': 'ejercicio'}))"
     )
     page = subprocess.run(
         [sys.executable, "-c", script], env=env, capture_output=True, timeout=30, check=True,

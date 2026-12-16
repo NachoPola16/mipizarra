@@ -83,17 +83,23 @@ document.querySelectorAll('.mode-tab:not(.mode-link)').forEach(btn => {
     btn.addEventListener('click', () => {
         if (currentMode === btn.dataset.mode) return;
         abandonarSesion();
-        currentMode = btn.dataset.mode;
-        document.querySelectorAll('.mode-tab:not(.mode-link)').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        document.querySelectorAll('.mode-tab:not(.mode-link)').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+        ponerModo(btn.dataset.mode);
         clearFormError();
         showEmpty();
+        apuntar('form');
     });
 });
+function ponerModo(modo) {
+    currentMode = modo;
+    document.querySelectorAll('.mode-tab:not(.mode-link)').forEach(b => {
+        const suya = b.dataset.mode === modo;
+        b.classList[suya ? 'add' : 'remove']('active');
+        b.setAttribute('aria-pressed', String(suya));
+    });
+}
 
 // ── Desplegables a medida (edad, duración) ──────────────────────────────────
-document.querySelectorAll('.dd').forEach(dd => {
+document.querySelectorAll('.dd:not(.dd-multi)').forEach(dd => {
     const btn    = dd.querySelector('.dd-btn');
     const label  = dd.querySelector('.dd-label');
     const native = dd.querySelector('.dd-native');
@@ -143,6 +149,57 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') document.querySelectorAll('.dd.open').forEach(d => d.classList.remove('open'));
 });
 
+// ── Material: se desmarca lo que no se tiene; se recuerda en este navegador ─────
+const CLAVE_MATERIAL = 'mipizarra_sin_material';
+const cajasMaterial = Array.from(document.querySelectorAll('#dd-material input[type=checkbox]'));
+function sinMaterial() { return cajasMaterial.filter(c => !c.checked).map(c => c.value); }
+function rotularMaterial() {
+    const faltan = cajasMaterial.filter(c => !c.checked).map(c => c.parentElement.textContent.trim().toLowerCase());
+    const extra = faltan.length > 2 ? ' +' + (faltan.length - 2) : '';
+    document.querySelector('#dd-material .dd-label').textContent = faltan.length
+        ? tr('Material: sin {lista}', { lista: faltan.slice(0, 2).join(', ') + extra })
+        : tr('Material: todo');
+}
+if (cajasMaterial.length) {
+    let guardado = [];
+    try { guardado = JSON.parse(localStorage.getItem(CLAVE_MATERIAL)) || []; } catch (e) { /* sin almacenamiento */ }
+    cajasMaterial.forEach(c => {
+        if (guardado.includes(c.value)) c.checked = false;
+        c.addEventListener('change', () => {
+            rotularMaterial();
+            try { localStorage.setItem(CLAVE_MATERIAL, JSON.stringify(sinMaterial())); } catch (e) { /* sin almacenamiento */ }
+        });
+    });
+    rotularMaterial();
+    const dd = document.getElementById('dd-material');
+    const boton = dd.querySelector('.dd-btn');
+    boton.addEventListener('click', e => {
+        e.stopPropagation();
+        document.querySelectorAll('.dd.open').forEach(o => { if (o !== dd) o.classList.remove('open'); });
+        boton.setAttribute('aria-expanded', String(dd.classList.toggle('open')));
+    });
+    dd.querySelector('.dd-list').addEventListener('click', e => e.stopPropagation());
+}
+
+// ── Atrás del navegador ─────────────────────────────────────────────────────
+// Cambiar de pestaña y generar dejan entradas en el historial: «Atrás» vuelve al formulario con lo escrito y los filtros.
+const HISTORIAL = typeof history !== 'undefined' && typeof window !== 'undefined' ? history : null;
+function apuntar(vista, sustituir) {
+    if (!HISTORIAL) return;
+    const estado = { modo: currentMode, vista };
+    if (sustituir || (HISTORIAL.state && HISTORIAL.state.vista === vista && HISTORIAL.state.modo === currentMode)) {
+        HISTORIAL.replaceState(estado, '');
+    } else HISTORIAL.pushState(estado, '');
+}
+function volverAlHistorial(e) {
+    const destino = e.state || { modo: 'sesion', vista: 'form' };
+    if (destino.modo !== currentMode) ponerModo(destino.modo);
+    if (destino.vista === 'salida' && currentResult && currentMode === 'sesion') { showResults(); return; }
+    abandonarSesion();
+    clearFormError();
+    showEmpty();
+}
+
 // ── Chips de ejemplo ───────────────────────────────────────────────────────
 document.querySelectorAll('.chip[data-fill]').forEach(chip => {
     chip.addEventListener('click', () => {
@@ -164,6 +221,7 @@ document.getElementById('btn-nueva').addEventListener('click', () => {
     abandonarSesion();
     clearFormError();           // el aviso era de la sesión que se deja
     showEmpty();
+    apuntar('form');
     document.getElementById(currentMode === 'sesion' ? 'objetivo' : 'pregunta').focus();
 });
 
@@ -303,11 +361,14 @@ async function generar() {
     sessionOperation = control;
 
     showLoading();
+    apuntar('salida');          // «Atrás» desde la espera o el resultado vuelve al formulario
 
     const payload = { objetivo, generar_diagramas: genDiagramas };
     if (edad) payload.edad = edad;
     if (duracion) payload.duracion = duracion;
     if (maxJugadores) payload.max_jugadores = maxJugadores;
+    const falta = sinMaterial();
+    if (falta.length) payload.sin_material = falta;
 
     try {
         const resp = await fetch('/generar/', {
@@ -703,7 +764,8 @@ async function aplicarReprompt() {
                     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
                     body: JSON.stringify({
                         edad, objetivo, nombre: ej.nombre, descripcion: ej.descripcion.slice(0, 2000),
-                        instruccion, es_calentamiento: !!ej.esCalentamiento,
+                        instruccion: sinMaterial().length ? instruccion + ' (sin ' + sinMaterial().join(', sin ') + ')' : instruccion,
+                        es_calentamiento: !!ej.esCalentamiento,
                     }),
                     signal: control.signal,
                 });
@@ -986,6 +1048,7 @@ function showResults() {
     document.getElementById('results').classList.add('visible');
 }
 
+if (HISTORIAL) window.addEventListener('popstate', volverAlHistorial);
 if (location.hash === '#reglamento') {
     document.querySelector('.mode-tab[data-mode="reglamento"]')?.click();
 }

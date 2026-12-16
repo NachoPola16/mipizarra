@@ -235,7 +235,7 @@ def _half_court_elements(svg: list, cx: float, base_y: float, pad_x: float,
     canasta_y = base_y - s * 1.575 * ESCALA
     # s es la orientación (+1/-1): con -1 el tablero va por debajo de la línea de fondo, y una altura negativa no es válida en SVG
     svg.append(f'<rect x="{cx-40:.1f}" y="{min(base_y, base_y - s*6):.1f}" width="80" height="{abs(s*6):.1f}" fill="{TINTA}"/>')
-    svg.append(f'<circle cx="{cx:.1f}" cy="{canasta_y:.1f}" r="13" fill="none" stroke="#e53e3e" stroke-width="3.5"/>')
+    svg.append(f'<circle cx="{cx:.1f}" cy="{canasta_y:.1f}" r="13" fill="none" stroke="{ATAQUE}" stroke-width="3.5"/>')
 
     # Tacos rebote — simétricos: ambos pegados al exterior de la línea del área
     for d in [0.85, 1.70, 2.55]:
@@ -305,9 +305,9 @@ def _draw_mark(svg: list, marca: dict, to_px) -> None:
     tipo = marca["tipo"]
     if tipo == "escalera":
         svg.append(f'<rect class="escalera" x="{x-17:.1f}" y="{y-72:.1f}" width="34" height="144" '
-                   'fill="#fff1d2" stroke="#67431e" stroke-width="3"/>')
+                   f'fill="#ffffff" stroke="{TINTA}" stroke-width="3"/>')
         for paso in range(-48, 49, 24):
-            svg.append(f'<path d="M {x-17:.1f},{y+paso:.1f} h 34" stroke="#67431e" stroke-width="3"/>')
+            svg.append(f'<path d="M {x-17:.1f},{y+paso:.1f} h 34" stroke="{TINTA}" stroke-width="3"/>')
     elif tipo == "churro":
         svg.append(f'<path class="churro" d="M {x-18:.1f},{y+22:.1f} l 36,-44" '
                    'stroke="#2264a6" stroke-width="10" stroke-linecap="round"/>')

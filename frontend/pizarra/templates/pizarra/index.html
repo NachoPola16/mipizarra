@@ -83,6 +83,9 @@ html, body {
 .dd-opt:hover, .dd-opt:focus { background: var(--bg3); color: var(--text); outline: none; }
 .dd-opt.selected { color: var(--accent); font-weight: 600; }
 .dd-opt.selected::after { content: '✓'; font-size: .75rem; }
+.dd-multi .dd-opt { justify-content: flex-start; gap: .5rem; }
+.dd-multi .dd-opt input { accent-color: var(--accent); }
+.dd-nota { padding: .4rem .75rem; font-size: .75rem; color: var(--muted); max-width: 240px; }
 .dd-native { display: none; }
 
 .prompt-box { width: 100%; background: var(--bg2); border: 1px solid var(--border); border-radius: 16px; padding: 1.1rem 1.25rem; display: flex; flex-direction: column; gap: .9rem; transition: border-color .15s; }
@@ -228,7 +231,7 @@ body > .legal-footer { margin-top: auto; flex-shrink: 0; }
     .topbar, .results-bar, .btn-back, .ej-select, .reprompt-bar, .downloads, .feedback, .consultados, .legal-footer,
     #form-error, #form-aviso, .prompt-section, .badge, #loading, .center-title { display: none !important; }
     .content, .results { max-width: none !important; width: auto !important; padding: 0 !important; margin: 0 !important; }
-    .section-title { color: #b44a0c !important; border-bottom: 1.5pt solid #e8752c !important; font-size: 13pt;
+    .section-title { color: #1b1b1f !important; border-bottom: 1.5pt solid #e8752c !important; font-size: 13pt;
         margin: 14pt 0 6pt; padding-bottom: 3pt; break-after: avoid; }
     .ejercicio-block { break-inside: avoid; margin: 0 0 12pt; }
     .ejercicio-title { color: #1b1b1f !important; font-size: 12.5pt; margin: 8pt 0 5pt; break-after: avoid; }
@@ -316,7 +319,7 @@ main:focus { outline: none; }
         <button class="mode-tab active" data-mode="sesion" aria-pressed="true"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="9" rx="1.5"/><path d="M5 14h6M8 11.5V14M5 5.5h6M5 8h3.5"/></svg>{% t "Sesión" %}</button>
         <button class="mode-tab" data-mode="reglamento" aria-pressed="false"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5C6.7 2.7 5 2.5 2.5 2.5v9c2.5 0 4.2.2 5.5 1 1.3-.8 3-1 5.5-1v-9C11 2.5 9.3 2.7 8 3.5zM8 3.5v9"/></svg>{% t "Reglamento" %}</button>
         <a class="mode-tab mode-link" href="{% url 'jugadas' %}"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="11.5" r="1.6"/><circle cx="12" cy="4.5" r="1.6"/><path d="M5.4 10.6C7 8 9 6.5 10.6 5.3" stroke-dasharray="2 2"/></svg>{% t "Jugadas" %}</a>
-        <a class="mode-tab mode-link" href="{% url 'jugadas' %}?modo=ejercicio"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>{% t "Crear ejercicio" %}</a>
+        <a class="mode-tab mode-link" href="{% url 'ejercicio' %}"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>{% t "Crear ejercicio" %}</a>
         {% if es_admin %}<a class="mode-tab mode-link" href="{% url 'fichas' %}"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2" width="11" height="12" rx="1.5"/><path d="M5 5.5h6M5 8h6M5 10.5h3.5"/></svg>{% t "Fichas" %}</a>{% endif %}
         {% if user.is_authenticated %}
         <form method="post" action="{% url 'salir' %}" class="form-salir">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button type="submit" class="mode-tab mode-link" aria-label="{% t "Cerrar sesión de" %} {{ user.get_username }}"><svg class="tab-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.500c.5-2.500 2.500-3.800 5-3.800s4.500 1.300 5 3.800"/></svg>{% t "Salir" %} ({{ user.get_username }})</button></form>
@@ -419,6 +422,27 @@ main:focus { outline: none; }
                     <option value="16">{% t "Hasta 16" %}</option>
                 </select>
             </div>
+            <div class="dd dd-multi" id="dd-material">
+                <button type="button" class="dd-btn" aria-haspopup="true" aria-expanded="false">
+                    <svg class="dd-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.500l4.500 12H14v1.500H2v-1.500h1.500zM6.200 9h3.600L9 6.800H7z"/></svg>
+                    <span class="dd-label">{% t "Material: todo" %}</span>
+                    <svg class="dd-caret" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>
+                </button>
+                <ul class="dd-list" aria-label="{% t "Material disponible" %}">
+                    <li class="dd-nota">{% t "Desmarca lo que no tengas. Balones y canastas se dan por hechos." %}</li>
+                    <li><label class="dd-opt"><input type="checkbox" value="conos" checked> <span>{% t "Conos" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="aros" checked> <span>{% t "Aros de suelo" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="petos" checked> <span>{% t "Petos" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="picas" checked> <span>{% t "Picas o churros" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="escudos" checked> <span>{% t "Escudos o colchonetas" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="escalera" checked> <span>{% t "Escalera de agilidad" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="cuerdas" checked> <span>{% t "Cuerdas o cinta" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="panuelos" checked> <span>{% t "Pañuelos o colas" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="tenis" checked> <span>{% t "Pelotas de tenis" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="globos" checked> <span>{% t "Globos" %}</span></label></li>
+                    <li><label class="dd-opt"><input type="checkbox" value="sillas" checked> <span>{% t "Sillas" %}</span></label></li>
+                </ul>
+            </div>
         </div>
 
         <div class="prompt-box">
@@ -430,10 +454,10 @@ main:focus { outline: none; }
         </div>
 
         <div class="chips">
-            <button type="button" class="chip" data-fill="Tiro en suspensión">Tiro en suspensión</button>
-            <button type="button" class="chip" data-fill="Defensa de bloqueo directo">Defensa de bloqueo directo</button>
-            <button type="button" class="chip" data-fill="Transición rápida">Transición rápida</button>
-            <button type="button" class="chip" data-fill="Manejo de balón">Manejo de balón</button>
+            <button type="button" class="chip" data-fill="Tiro en suspensión">{% t "Tiro en suspensión" %}</button>
+            <button type="button" class="chip" data-fill="Defensa de bloqueo directo">{% t "Defensa de bloqueo directo" %}</button>
+            <button type="button" class="chip" data-fill="Transición rápida">{% t "Transición rápida" %}</button>
+            <button type="button" class="chip" data-fill="Manejo de balón">{% t "Manejo de balón" %}</button>
         </div>
 
         <div class="btn-hint">{% t "Enter para generar · Shift+Enter para nueva línea" %}</div>

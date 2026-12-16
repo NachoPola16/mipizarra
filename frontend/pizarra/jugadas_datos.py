@@ -76,8 +76,7 @@ def validar_jugada(datos):
             if type(minutos) is not int or not 1 <= minutos <= 180:
                 return None
             campos['minutos'] = minutos
-        if campos:
-            salida['ejercicio'] = campos
+        salida['ejercicio'] = campos      # aunque esté vacía: distingue un ejercicio de una jugada
     if datos.get('defensa') is True:
         salida['defensa'] = True       # jugada de defensa: la reproducción no acaba en tiro
     return salida

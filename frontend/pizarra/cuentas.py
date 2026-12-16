@@ -25,8 +25,19 @@ INTENTOS_MAX, VENTANA_S = 8, 600     # fallos de inicio de sesión por IP en 10 
 
 @ensure_csrf_cookie
 def jugadas(request):
+    if request.GET.get('modo') == 'ejercicio':      # enlaces antiguos
+        return redirect('ejercicio')
+    return _editor(request, '')
+
+
+@ensure_csrf_cookie
+def ejercicio(request):
+    return _editor(request, 'ejercicio')
+
+
+def _editor(request, modo):
     usuario = request.user.get_username() if request.user.is_authenticated else ''
-    return render(request, 'pizarra/jugadas.html', {'usuario': usuario, 'es_admin': _es_admin(request)})
+    return render(request, 'pizarra/jugadas.html', {'usuario': usuario, 'es_admin': _es_admin(request), 'modo': modo})
 
 
 def _es_admin(request):
@@ -148,8 +159,9 @@ def guardadas(request):
     if not request.user.is_authenticated:
         return _sin_sesion()
     if request.method == 'GET':
-        filas = request.user.jugadas.values('id', 'nombre')
-        return JsonResponse({'jugadas': [{'id': f['id'], 'nombre': f['nombre']} for f in filas]})
+        filas = request.user.jugadas.values('id', 'nombre', 'datos')
+        return JsonResponse({'jugadas': [{'id': f['id'], 'nombre': f['nombre'], 'ejercicio': 'ejercicio' in f['datos']}
+                                         for f in filas]})
     if len(request.body) > MAX_BYTES:
         return JsonResponse({'error': 'La jugada es demasiado grande.'}, status=413)
     try:

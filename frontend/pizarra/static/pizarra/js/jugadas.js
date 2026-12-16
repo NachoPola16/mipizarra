@@ -22,7 +22,7 @@ var NOMBRE_PIEZA = { A: 'Atacante', D: 'Defensor', B: 'Balón', C: 'Cono', R: 'A
 
 var CLARO = { // tema de pantalla
     fondo: '#2a2118', linea: '#9c9186', ataque: '#e8752c', ataqueTxt: '#15120e', defensa: '#d8d0c4', defensaTxt: '#d8d0c4',
-    balon: '#ffc78a', balonTrazo: '#3b2412', cono: '#e8752c', flecha: '#f2ede4', pase: '#f2ede4', sel: '#f2ede4', selFlecha: '#e8752c', fantasma: '#e8752c'
+    balon: '#ffd9a8', balonTrazo: '#3b2412', cono: '#e8752c', flecha: '#f2ede4', pase: '#f2ede4', sel: '#f2ede4', selFlecha: '#e8752c', fantasma: '#e8752c'
 };
 var IMPRESION = { // tema para PNG e impresión: tinta sobre blanco
     fondo: '#ffffff', linea: '#666666', ataque: '#e8752c', ataqueTxt: '#15120e', defensa: '#1b1b1f', defensaTxt: '#1b1b1f',
@@ -959,6 +959,9 @@ var ADMIN = document.body.getAttribute('data-admin') === '1';      // solo el ad
 var bibId = '';                                                       // id de la jugada de la biblioteca abierta en el editor (vacío si no viene de ahí)
 var baseEdicion, guardadaActual = null, versionEditor = 0, solicitudCarga = 0;
 var RUTA_GUARDADAS = '/jugadas/guardadas/';
+// «Crear ejercicio» y «Jugadas» comparten el editor, pero cada una guarda, abre y lista solo lo suyo (el ejercicio lleva ficha).
+var ES_EJERCICIO = document.body.getAttribute('data-modo') === 'ejercicio';
+function enBlanco() { var j = jugadaNueva(); if (ES_EJERCICIO) j.ejercicio = {}; return j; }
 function csrf() { var m = document.cookie.match(/(?:^|; )csrftoken=([^;]*)/); return m ? decodeURIComponent(m[1]) : ''; }
 function api(url, opciones) {
     opciones = opciones || {};
@@ -980,8 +983,8 @@ function api(url, opciones) {
 var guardadasCache = [];
 function pintaGuardadas() {
     var s = $('guardadas'); s.textContent = '';
-    var o0 = document.createElement('option'); o0.value = ''; o0.textContent = 'Jugadas guardadas…'; s.appendChild(o0);
-    guardadasCache.forEach(function (j) { var o = document.createElement('option'); o.value = String(j.id); o.textContent = j.nombre || 'Sin nombre'; s.appendChild(o); });
+    var o0 = document.createElement('option'); o0.value = ''; o0.textContent = ES_EJERCICIO ? 'Ejercicios guardados…' : 'Jugadas guardadas…'; s.appendChild(o0);
+    guardadasCache.filter(function (j) { return !!j.ejercicio === ES_EJERCICIO; }).forEach(function (j) { var o = document.createElement('option'); o.value = String(j.id); o.textContent = j.nombre || 'Sin nombre'; s.appendChild(o); });
 }
 function cargaGuardadas() {
     return api(RUTA_GUARDADAS).then(function (r) { guardadasCache = r.jugadas || []; pintaGuardadas(); })
@@ -993,6 +996,7 @@ var camposEjercicio = {
     organizacion: 'Organización y rotaciones', consigna: 'Consigna'
 };
 function mostrarFicha() {
+    $('ficha-ejercicio').hidden = !ES_EJERCICIO && !estado.ejercicio;     // en Jugadas solo si lo abierto trae ficha
     $('ej-sin-tiro').checked = !!estado.defensa;
     var datos = estado.ejercicio || {};
     Object.keys(camposEjercicio).forEach(function (k) { $('ej-' + k).value = datos[k] || ''; });
@@ -1004,18 +1008,11 @@ function leerFicha() {
         var valor = $('ej-' + k).value.trim();
         if (valor) datos[k] = k === 'minutos' ? Number(valor) : valor;
     });
-    if (Object.keys(datos).length) estado.ejercicio = datos;
+    if (Object.keys(datos).length || ES_EJERCICIO) estado.ejercicio = datos;
     else delete estado.ejercicio;
     window.addEventListener('beforeunload', avisarAntesDeSalir);
 }
 function iniciarFicha() {
-    if (new URLSearchParams(location.search).get('modo') === 'ejercicio') {
-        document.querySelector('.atajos-ejercicio').hidden = false;
-        document.title = 'Crear ejercicio — MiPizarra';
-        $('titulo-editor').textContent = 'Crear ejercicio';
-        $('intro-editor').textContent = 'Dibuja el ejercicio por fases y completa la ficha. Guarda el conjunto con tus jugadas o imprímelo en PDF.';
-        $('ficha-ejercicio').open = true;
-    }
     $('ej-sin-tiro').addEventListener('change', function () {
         guardarPaso();
         estado.defensa = this.checked;
@@ -1096,8 +1093,9 @@ function guardarJugada() {
         return window.confirm(mensaje) ? guardarEnCuenta(j, e.actual.revision) : null;
     }).then(function (r) {
         if (!r) return;
-        if (version === versionEditor) anotarGuardado(j, r);
-        anuncia(r.creada ? 'Jugada guardada en tu cuenta.' : 'Jugada actualizada en tu cuenta.');
+        if (version === versionEditor) { anotarGuardado(j, r); marcaHecho(); }
+        anuncia(ES_EJERCICIO ? (r.creada ? 'Ejercicio guardado en tu cuenta.' : 'Ejercicio actualizado en tu cuenta.')
+            : (r.creada ? 'Jugada guardada en tu cuenta.' : 'Jugada actualizada en tu cuenta.'));
         return cargaGuardadas();
     }).catch(function (e) {
         anuncia(e.estado === 401 ? 'Tu sesión ha caducado: vuelve a entrar.' : 'No se pudo guardar: ' + e.message);
@@ -1139,10 +1137,10 @@ function validar(j) { // sanea cualquier JSON de fuera: solo se aceptan tipos y 
     }
     return salida;
 }
-function cargaJugada(j, guardada, idBiblioteca, nota) {
-    if (!confirmarCambioJugada()) return false;
+function ponEnEditor(j, guardada, idBiblioteca, nota) {
     paraReproduccion();                      // si se estaba reproduciendo otra jugada, se para antes de cambiar
     solicitudCarga++; versionEditor++;
+    if (ES_EJERCICIO && !j.ejercicio) j.ejercicio = {};
     estado = j; sel = null; deshacer = []; rehacer = []; notaTexto = nota || ''; bibId = idBiblioteca || '';
     mostrarFicha();
     $('nombre').value = j.nombre || '';
@@ -1150,7 +1148,47 @@ function cargaJugada(j, guardada, idBiblioteca, nota) {
     anotarGuardado(j, guardada);
     refrescarAdmin();
     pintar();
+    hecho = false;
+}
+function cargaJugada(j, guardada, idBiblioteca, nota) {
+    if (!confirmarCambioJugada()) return false;
+    var previo = foto();
+    ponEnEditor(j, guardada, idBiblioteca, nota);
+    apuntaHistorial(previo);
     return true;
+}
+
+// ── Atrás del navegador ──────────────────────────────────────────────────
+// Abrir algo, empezar de nuevo o dar por terminado (guardar, imprimir, descargar) dejan una entrada en el historial:
+// «Atrás» devuelve lo que había antes, o el editor en blanco, en vez de salir de la página.
+var anteriores = [], hecho = false;
+function foto() { return { j: clon(estado), base: baseEdicion, guardada: guardadaActual, bibId: bibId, nota: notaTexto }; }
+function apuntaHistorial(previo) {
+    anteriores.push(previo);
+    history.pushState({ editor: anteriores.length }, '');
+}
+function marcaHecho() {
+    if (hecho) return;
+    hecho = true;
+    apuntaHistorial({ j: enBlanco() });
+}
+function alVolver() {
+    if (!anteriores.length) return;
+    if (!confirmarCambioJugada()) { history.pushState({ editor: anteriores.length }, ''); return; }
+    var previo = anteriores.pop();
+    ponEnEditor(previo.j, previo.guardada, previo.bibId, previo.nota);
+    if (previo.base !== undefined && previo.base !== serializaEdicion(estado)) {    // seguía sin guardar: se vuelve a avisar
+        baseEdicion = previo.base;
+        window.addEventListener('beforeunload', avisarAntesDeSalir);
+    }
+    anuncia(ES_EJERCICIO ? 'Has vuelto atrás en el editor de ejercicios.' : 'Has vuelto atrás en el editor de jugadas.');
+}
+function otraNueva() {
+    if (!confirmarCambioJugada()) return;
+    var previo = foto();
+    ponEnEditor(enBlanco());
+    apuntaHistorial(previo);
+    anuncia(ES_EJERCICIO ? 'Editor en blanco para un ejercicio nuevo.' : 'Editor en blanco para una jugada nueva.');
 }
 
 function descarga(blob, nombre) {
@@ -1240,7 +1278,7 @@ function exportaGif() {
             if (i >= n) {
                 gif.finish();
                 descarga(new Blob([gif.bytes()], { type: 'image/gif' }), nombreArchivo() + '.gif');
-                fin('GIF guardado.'); return;
+                fin('GIF guardado.'); marcaHecho(); return;
             }
             boton.textContent = 'GIF ' + Math.round(i / n * 100) + ' %';
             fotograma(i).then(function (px) {
@@ -1309,9 +1347,12 @@ function plantilla(nombre) {
 }
 
 function iniciar() {
-    estado = jugadaNueva();
+    estado = enBlanco();
     iniciarFicha();
     anotarGuardado(estado);
+    mostrarFicha();
+    window.addEventListener('popstate', alVolver);
+    $('btn-otro').addEventListener('click', otraNueva);
     var svg = $('pista');
     svg.addEventListener('pointerdown', alPulsar);
     svg.addEventListener('pointermove', alMover);
@@ -1408,6 +1449,7 @@ function iniciar() {
         if (!$('ej-minutos').reportValidity()) return;
         var j = clon(estado); j.nombre = nombreJugada();
         descarga(new Blob([JSON.stringify(j, null, 1)], { type: 'application/json' }), nombreArchivo() + '.json');
+        marcaHecho();
     });
     $('btn-importar').addEventListener('click', function () { $('archivo').click(); });
     $('archivo').addEventListener('change', function (e) {
@@ -1427,10 +1469,10 @@ function iniciar() {
         lector.readAsText(fch); e.target.value = '';
     });
     $('btn-png').addEventListener('click', function () {
-        pngDeFase(fase(), 1200, function (b) { if (b) descarga(b, nombreArchivo() + '-fase-' + (estado.actual + 1) + '.png'); });
+        pngDeFase(fase(), 1200, function (b) { if (b) { descarga(b, nombreArchivo() + '-fase-' + (estado.actual + 1) + '.png'); marcaHecho(); } });
     });
     $('btn-gif').addEventListener('click', exportaGif);
-    $('btn-imprimir').addEventListener('click', function () { if ($('ej-minutos').reportValidity()) { preparaImpresion(); window.print(); } });
+    $('btn-imprimir').addEventListener('click', function () { if ($('ej-minutos').reportValidity()) { preparaImpresion(); window.print(); marcaHecho(); } });
     $('nombre').addEventListener('input', function () {
         estado.nombre = this.value.trim();
         window.addEventListener('beforeunload', avisarAntesDeSalir);
@@ -1503,7 +1545,8 @@ function iniciaBiblioteca() {
             biblioteca = (Array.isArray(datos) ? datos : []).map(function (c) {
                 var v = validar(c);
                 return { crudo: c, nombre: String(c.nombre || '').slice(0, 120), descripcion: String(c.descripcion || '').slice(0, 600), edades: Array.isArray(c.edades) ? c.edades.map(String) : [], fases: v ? v.fases.length : 0, conceptos: c.conceptos === true, valida: !!v };
-            }).filter(function (j) { return j.valida; });
+            }).filter(function (j) { return j.valida && !!j.crudo.ejercicio === ES_EJERCICIO; });
+            $('biblioteca').hidden = !biblioteca.length;
             rellena();
         }).catch(function () { lista.textContent = 'No se pudo cargar la biblioteca'; lista.setAttribute('aria-busy', 'false'); });
     }

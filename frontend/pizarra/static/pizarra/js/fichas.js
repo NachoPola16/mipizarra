@@ -16,6 +16,7 @@
     var fichas = [];          // todas, con los cambios aplicados
     var modificadas = {};     // id → true
     var revisiones = {};
+    var materiales = {};      // id → material que pide (lo calcula la API)
     var desfasadas = {};      // id → true: el español cambió después de la última revisión del inglés
     var inglesRevisado = false;   // «el inglés está al día» pulsado en la ficha abierta (se guarda con ella)
     var visibles = [];        // las que pasan el filtro
@@ -50,9 +51,12 @@
     }
     function filtra() {
         var q = norm($('fi-buscar').value.trim()), edad = $('fi-edad').value, cat = $('fi-cat').value, solo = $('fi-mod').checked, soloDesf = $('fi-desf').checked;
+        var mat = $('fi-material').value;
         visibles = fichas.filter(function (f) {
+            var suyo = materiales[f.id] || [];
             return (!q || textoDe(f).indexOf(q) >= 0) && (!edad || (f.edades || []).indexOf(edad) >= 0) &&
-                (!cat || f.categoria === cat) && (!solo || modificadas[f.id]) && (!soloDesf || desfasadas[f.id]);
+                (!cat || f.categoria === cat) && (!solo || modificadas[f.id]) && (!soloDesf || desfasadas[f.id]) &&
+                (!mat || (mat === '-' ? !suyo.length : suyo.indexOf(mat) >= 0));
         });
         pintaLista();
     }
@@ -467,7 +471,7 @@
     function recarga() {
         return api(URL_DATOS).then(function (r) {
             if (!r.ok) return;
-            fichas = r.cuerpo.fichas || []; modificadas = {}; desfasadas = {}; revisiones = r.cuerpo.revisiones || {};
+            fichas = r.cuerpo.fichas || []; modificadas = {}; desfasadas = {}; revisiones = r.cuerpo.revisiones || {}; materiales = r.cuerpo.material || {};
             (r.cuerpo.modificadas || []).forEach(function (id) { modificadas[id] = true; });
             (r.cuerpo.desfasadas || []).forEach(function (id) { desfasadas[id] = true; });
             filtra();
@@ -485,14 +489,14 @@
     api(URL_DATOS).then(function (r) {
         if (!r.ok) { $('fi-ul').textContent = r.cuerpo.error || 'No se pudieron cargar las fichas.'; return; }
         fichas = r.cuerpo.fichas || [];
-        revisiones = r.cuerpo.revisiones || {};
+        revisiones = r.cuerpo.revisiones || {}; materiales = r.cuerpo.material || {};
         (r.cuerpo.modificadas || []).forEach(function (id) { modificadas[id] = true; });
         (r.cuerpo.desfasadas || []).forEach(function (id) { desfasadas[id] = true; });
         rellenaFiltros(); filtra();
         if (visibles.length) abre(visibles[0].id, true);
     }).catch(function () { $('fi-ul').textContent = 'No se pudieron cargar las fichas.'; });
 
-    ['fi-buscar', 'fi-edad', 'fi-cat', 'fi-mod', 'fi-desf'].forEach(function (id) { $(id).addEventListener('input', filtra); $(id).addEventListener('change', filtra); });
+    ['fi-buscar', 'fi-edad', 'fi-cat', 'fi-material', 'fi-mod', 'fi-desf'].forEach(function (id) { $(id).addEventListener('input', filtra); $(id).addEventListener('change', filtra); });
     $('fi-tab-es').addEventListener('click', function () { muestraPestana(false); });
     $('fi-tab-en').addEventListener('click', function () { muestraPestana(true); });
     $('fi-ingles').addEventListener('input', cambio); $('fi-ingles').addEventListener('change', cambio);
